@@ -124,8 +124,10 @@ const PaiementGroupe: React.FC<Props> = ({
         {commande.statut === 'EN_ATTENTE_PAIEMENT' && (
           <Alert severity="info" sx={{ mb: 2 }}>
             {commande.operateur === 'AIRTEL'
-              ? <>L’usager paie <b>{fcfa(commande.montant, commande.devise)}</b> via Airtel Money avec le code <b>{commande.code_paiement}</b>.</>
-              : <>Une demande de paiement de <b>{fcfa(commande.montant, commande.devise)}</b> a été envoyée sur le téléphone Moov de l’usager.</>}
+              ? <>L’usager paie <b>{fcfa(commande.montant, commande.devise)}</b> via Airtel Money avec le code <b>{commande.code_paiement}</b>
+                  {commande.telephone && <> (envoyé par SMS au {commande.telephone})</>}.</>
+              : <>Une demande de paiement de <b>{fcfa(commande.montant, commande.devise)}</b> a été envoyée sur le téléphone Moov de l’usager
+                  {commande.telephone && <> ({commande.telephone})</>} : il valide avec son code secret.</>}
           </Alert>
         )}
         {commande.statut === 'ECHOUE' && <Alert severity="error" sx={{ mb: 2 }}>{commande.motif_echec}</Alert>}
@@ -210,8 +212,8 @@ const PaiementGroupe: React.FC<Props> = ({
 
           <Alert severity="info" sx={{ mt: 2 }}>
             {operateur === 'MOOV'
-              ? 'Moov Money : saisissez le numéro de l’usager. Il reçoit une notification sur son téléphone avec le montant et valide avec son code secret.'
-              : 'Airtel Money : pas de notification sur le téléphone. Un code de paiement est généré ; l’usager paie avec ce code puis vous cliquez sur « Vérifier le paiement ». Pour une notification sur le téléphone, choisissez Moov Money.'}
+              ? 'Moov Money : l’usager reçoit une notification sur son téléphone avec le montant et valide avec son code secret.'
+              : 'Airtel Money : l’usager reçoit un SMS avec le montant et le code de paiement ; il paie avec ce code, puis vous cliquez sur « Vérifier le paiement ».'}
           </Alert>
 
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }} sx={{ mt: 2 }}>
@@ -220,15 +222,14 @@ const PaiementGroupe: React.FC<Props> = ({
               <MenuItem value="AIRTEL">Airtel Money</MenuItem>
               <MenuItem value="MOOV">Moov Money</MenuItem>
             </TextField>
-            {operateur === 'MOOV' && (
-              <TextField size="small" label="Téléphone Moov de l’usager" placeholder="ex. 062 12 34 56" value={telephone}
-                inputProps={{ inputMode: 'tel' }} onChange={(e) => setTelephone(e.target.value)} />
-            )}
+            <TextField size="small" required label={`Téléphone ${operateur === 'MOOV' ? 'Moov' : 'Airtel'} de l’usager`}
+              placeholder={operateur === 'MOOV' ? 'ex. 062 12 34 56' : 'ex. 077 12 34 56'} value={telephone}
+              inputProps={{ inputMode: 'tel' }} onChange={(e) => setTelephone(e.target.value)} />
             <Box sx={{ flex: 1 }} />
             <Button
               variant="contained"
               size="large"
-              disabled={envoi || calcul || !devis || Boolean(erreurDevis) || (operateur === 'MOOV' && !telephone.trim())}
+              disabled={envoi || calcul || !devis || Boolean(erreurDevis) || !telephone.trim()}
               onClick={payer}
               sx={{ bgcolor: couleur, '&:hover': { bgcolor: couleur, filter: 'brightness(0.9)' } }}
             >

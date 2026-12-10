@@ -277,8 +277,9 @@ class CommandeGuichetService
         if (! in_array($operateur, [CommandeGuichet::OPERATEUR_MOOV, CommandeGuichet::OPERATEUR_AIRTEL], true)) {
             throw new RenouvellementException('Opérateur de paiement invalide (MOOV ou AIRTEL).', 422);
         }
-        if ($operateur === CommandeGuichet::OPERATEUR_MOOV && empty($telephone)) {
-            throw new RenouvellementException('Le numéro de téléphone est obligatoire pour un paiement Moov.', 422);
+        // Téléphone toujours obligatoire : Moov y envoie la notification de paiement, Airtel y reçoit le code par SMS.
+        if (empty(trim((string) $telephone))) {
+            throw new RenouvellementException('Le numéro de téléphone de l’usager est obligatoire.', 422);
         }
 
         $commande = DB::transaction(function () use ($hPermisId, $lignes, $operateur, $telephone, $agent) {
@@ -359,11 +360,36 @@ class CommandeGuichetService
                 $commande->refresh()->load('lignes');
             }
         } else {
-            $paiement['message'] = 'Commande enregistrée. L’usager doit payer ' . number_format((float) $commande->montant, 0, ',', ' ')
-                . ' ' . config('guichet.devise') . ' via Airtel Money avec le code ' . $commande->code_paiement . '.';
+            $montantTexte = number_format((float) $commande->montant, 0, ',', ' ') . ' ' . config('guichet.devise');
+            $paiement['message'] = 'Commande enregistrée. L’usager doit payer ' . $montantTexte
+                . ' via Airtel Money avec le code ' . $commande->code_paiement . '.';
+            $paiement['sms'] = $this->envoyerSmsCodeAirtel($commande, $montantTexte);
+            $paiement['message'] .= $paiement['sms']
+                ? ' Le code a été envoyé par SMS au ' . $commande->telephone . '.'
+                : ' Le SMS n’a pas pu être envoyé : donnez le code à l’usager.';
         }
 
         return ['commande' => $commande, 'paiement' => $paiement];
+    }
+
+    /**
+     * Airtel n'offre pas de notification de paiement avec nos accès : le montant et le code partent par SMS.
+     * Texte sans accents (limite de 160 caractères du service SMS).
+     */
+    private function envoyerSmsCodeAirtel(CommandeGuichet $c, string $montantTexte): bool
+    {
+        $message = 'DGTT : paiement de ' . str_replace("\u{202F}", ' ', $montantTexte) . '. Payez par Airtel Money avec le code '
+            . $c->code_paiement . '. Ref ' . $c->numero;
+        try {
+            $diag = app(AirtelSmsService::class)->sendWithDiagnostics((string) $c->telephone, $message);
+        } catch (\Throwable $e) {
+            Log::error('[Guichet] SMS code Airtel : exception', ['commande_id' => $c->id, 'error' => $e->getMessage()]);
+
+            return false;
+        }
+        Log::info('[Guichet] SMS code Airtel', ['commande_id' => $c->id, 'success' => $diag['success'], 'reason' => $diag['reason'] ?? null]);
+
+        return $diag['success'] === true;
     }
 
     // ------------------------------------------------------------------

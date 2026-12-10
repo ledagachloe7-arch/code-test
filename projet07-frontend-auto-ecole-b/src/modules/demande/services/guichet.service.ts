@@ -45,6 +45,7 @@ export interface CommandeGuichet {
   code_paiement: string;
   reference_paiement: string | null;
   montant: string;
+  telephone: string | null;
   motif_echec: string | null;
   devise: string;
   lignes: LigneCommande[];
