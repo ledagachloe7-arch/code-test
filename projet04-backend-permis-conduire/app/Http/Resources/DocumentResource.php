@@ -22,6 +22,7 @@ class DocumentResource extends JsonResource
             'valide_libelle' => $this->valide ? 'Validé' : 'En attente',
             'commentaires' => $this->commentaires,
             'piece_justification_id' => $this->piece_justification_id,
+            'type_document_id' => $this->type_document_id,
             
             // Relations
             'documentable' => $this->whenLoaded('documentable'),

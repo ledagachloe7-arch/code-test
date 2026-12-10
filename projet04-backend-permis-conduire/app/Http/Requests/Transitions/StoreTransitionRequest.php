@@ -2,7 +2,9 @@
 
 namespace App\Http\Requests\Transitions;
 
+use App\Models\Etape;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Validator;
 
 class StoreTransitionRequest extends FormRequest
 {
@@ -16,10 +18,32 @@ class StoreTransitionRequest extends FormRequest
         return [
             'code' => 'required|string|max:50|unique:transitions,code',
             'libelle' => 'required|string|max:255',
+            'type' => 'nullable|string|in:STANDARD,RETOUR,SEND_CNEDDT,BRANCH_SUB_CIRCUIT,RETURN_PARENT',
+            'condition' => 'nullable|array',
+            'actions' => 'nullable|array',
             'source_etape_id' => 'required|uuid|exists:etapes,id',
             'cible_etape_id' => 'required|uuid|exists:etapes,id|different:source_etape_id',
             'circuit_id' => 'required|uuid|exists:circuits,id',
         ];
+    }
+
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator) {
+            if ($validator->errors()->any()) {
+                return;
+            }
+            $circuitId = $this->input('circuit_id');
+            $source = Etape::find($this->input('source_etape_id'));
+            $cible = Etape::find($this->input('cible_etape_id'));
+
+            if ($source && $source->circuit_id !== $circuitId) {
+                $validator->errors()->add('source_etape_id', "L'étape source n'appartient pas au circuit spécifié.");
+            }
+            if ($cible && $cible->circuit_id !== $circuitId) {
+                $validator->errors()->add('cible_etape_id', "L'étape cible n'appartient pas au circuit spécifié.");
+            }
+        });
     }
 
     public function messages(): array

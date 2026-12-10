@@ -4,7 +4,7 @@ import { autoEcoleService } from '../../cnepc/services/auto-ecole.service';
 import { gestionDossierService } from '../../cnepc/services/gestion-dossier.service';
 import { typeDemandeService } from '../../cnepc/services/type-demande.service';
 import { dgdiService, isDgdiServiceUnavailableMessage, referentielService } from '../../cnepc/services';
-import type { DemandeFormState } from '../types';
+import type { CreationPermisVerificationResponse, DemandeFormState } from '../types';
 import { buildDossierTransfertEligibilitySnapshot } from '../../reception/services/sendToCNEDDT.service';
 
 const EDITION_PUT_PRESERVE_KEYS = [
@@ -352,6 +352,21 @@ export async function verifyPermisParIdentite(nom: string, prenom: string, dateN
 }
 
 /** Recherche des permis par identité et retourne toutes les correspondances. */
+/** Étape 2 serveur : vérifie le permis dans h_permis / h_e_permis / registre_permis selon le circuit choisi. */
+export async function verifyPermisCreationServer(params: {
+  type_demande_id: string;
+  numero_permis?: string;
+  nom?: string;
+  prenom?: string;
+  date_naissance?: string;
+}): Promise<CreationPermisVerificationResponse> {
+  const resp = await axiosClient.post<CreationPermisVerificationResponse>(
+    '/dossiers/creation/verifier-permis',
+    params,
+  );
+  return resp.data;
+}
+
 export async function searchPermisParIdentite(nom: string, prenom: string, dateNaissance: string): Promise<PermisApiData[]> {
   const data = await gestionDossierService.getChangePermisByIdentity(nom, prenom, dateNaissance);
   return extractPermisList(data);
@@ -500,29 +515,38 @@ function buildDossierPayloadFromDemandeState(
 
   if (state.is_nouveau_permis) {
     payload.auto_ecole_id = state.auto_ecole_id;
-    payload.formation_id = state.formation_id;
+    if (mode === 'update' && state.formation_id) payload.formation_id = state.formation_id;
   } else {
     if (state.auto_ecole_id) payload.auto_ecole_id = state.auto_ecole_id;
-    if (state.formation_id) payload.formation_id = state.formation_id;
+    if (mode === 'update' && state.formation_id) payload.formation_id = state.formation_id;
     const selectedPermis = state.selected_permis_data ?? [];
     const principalPermis = pickPrincipalPermisPayloadForType(selectedPermis, state.type_demande_name);
     if (selectedPermis.length > 0) {
       payload.data_categorie = buildDataCategoriePayloadStrings(selectedPermis);
+      payload.selected_permis_numeros = selectedPermis
+        .map((p) => String(p.numero_permis ?? '').replace(/-/g, '').trim().toUpperCase())
+        .filter(Boolean);
     }
-    const numeroPermis = (state.permis.numero_permis || principalPermis?.numero_permis || '').replace(/-/g, '');
+    const numeroPermis = (state.permis.numero_permis || principalPermis?.numero_permis || '').replace(/-/g, '').trim().toUpperCase();
     if (numeroPermis) payload.numero_permis = numeroPermis;
-    const numeroOriginePermis = (state.permis.numero_origine_permis || '').replace(/-/g, '').trim();
+    const numeroOriginePermis = (state.permis.numero_origine_permis || '').trim();
+    const derniereCategorie = (state.permis.derniere_categorie || '').trim().toUpperCase();
+    if (derniereCategorie) payload.derniere_categorie = derniereCategorie;
     if (numeroOriginePermis) payload.numero_origine_permis = numeroOriginePermis;
     const lieuObtention = state.permis.lieu_de_dobtention_du_permis || String(principalPermis?.lieu_obtention ?? '');
     if (lieuObtention) payload.lieu_de_dobtention_du_permis = lieuObtention;
     const dateObtention =
       state.permis.date_de_dobtention_du_permis ||
       (typeof principalPermis?.date_obtention === 'string' ? principalPermis.date_obtention : '');
-    if (dateObtention) payload.date_de_dobtention_du_permis = new Date(dateObtention).toISOString();
+    if (dateObtention && !Number.isNaN(new Date(dateObtention).getTime())) {
+      payload.date_de_dobtention_du_permis = new Date(dateObtention).toISOString();
+    }
     const dateValidite =
       state.permis.date_de_delivrance_du_permis ||
       (typeof principalPermis?.date_validite === 'string' ? principalPermis.date_validite : '');
-    if (dateValidite) payload.date_de_delivrance_du_permis = new Date(dateValidite).toISOString();
+    if (dateValidite && !Number.isNaN(new Date(dateValidite).getTime())) {
+      payload.date_de_delivrance_du_permis = new Date(dateValidite).toISOString();
+    }
   }
 
   return payload;
@@ -655,4 +679,5 @@ export const demandeService = {
   verifyPermisParNumero,
   verifyPermisParIdentite,
   searchPermisParIdentite,
+  verifyPermisCreationServer,
 };

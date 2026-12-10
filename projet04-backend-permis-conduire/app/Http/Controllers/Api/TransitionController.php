@@ -40,7 +40,7 @@ class TransitionController extends Controller
     {
         return DB::transaction(function () use ($request) {
             $transition = Transition::create($request->validated());
-            Cache::tags(['transitions'])->flush();
+            $this->flushWorkflowStructureCaches();
             return response()->json($transition->load(['source', 'cible', 'circuit']), 201);
         });
     }
@@ -53,14 +53,25 @@ class TransitionController extends Controller
     public function update(UpdateTransitionRequest $request, Transition $transition)
     {
         $transition->update($request->validated());
-        Cache::tags(['transitions'])->flush();
+        $this->flushWorkflowStructureCaches();
         return response()->json($transition->load(['source', 'cible', 'circuit']));
     }
 
     public function destroy(Transition $transition)
     {
         $transition->delete();
-        Cache::tags(['transitions'])->flush();
+        $this->flushWorkflowStructureCaches();
         return response()->json(['message' => 'Transition supprimée avec succès.']);
+    }
+
+    private function flushWorkflowStructureCaches(): void
+    {
+        foreach (['transitions', 'circuits', 'etapes', 'dossiers'] as $tag) {
+            try {
+                Cache::tags([$tag])->flush();
+            } catch (\Throwable) {
+                // Ignorer si un tag n'est pas supporté
+            }
+        }
     }
 }

@@ -48,6 +48,17 @@ interface TabPanelProps {
   value: number;
 }
 
+const ETAPE_TYPE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '', label: 'Détection automatique (par code / libellé)' },
+  { value: 'STANDARD', label: 'STANDARD — Étape standard / générique' },
+  { value: 'SELECTION_SOUS_CIRCUITS', label: 'SELECTION_SOUS_CIRCUITS — Choix des sous-circuits' },
+  { value: 'COMPLETION', label: 'COMPLETION — Complétion de dossier (pièces)' },
+  { value: 'MISE_A_JOUR', label: 'MISE_A_JOUR — Mise à jour identité' },
+  { value: 'RENOUVELLEMENT', label: 'RENOUVELLEMENT — Renouvellement permis (âge/catégories)' },
+  { value: 'DUPLICATA', label: 'DUPLICATA — Traitement duplicata' },
+  { value: 'PAIEMENT', label: 'PAIEMENT — Étape de paiement (passe en EN_ATTENTE_PAIEMENT)' },
+];
+
 function CustomTabPanel(props: TabPanelProps) {
   const { children, value, index, ...other } = props;
 
@@ -95,8 +106,11 @@ const CircuitDetailPage: React.FC = () => {
   const [formEtape, setFormEtape] = useState<Partial<Etape>>({
     code: '',
     libelle: '',
+    type_etape: '',
     ordre: 0,
     auto_advance: false,
+    est_initiale: false,
+    est_finale: false,
     statut_id: '',
     pieces: [],
     roles: []
@@ -107,50 +121,31 @@ const CircuitDetailPage: React.FC = () => {
     circuit_id: "",
     code: "",
     libelle: "",
+    type: "STANDARD",
     source_etape_id: "",
     cible_etape_id: "",
   })
 
-  // === Charger circuit, étapes et statuts ===
-  const fetchData = async () => {
-    if (!id) {
-      setError('Identifiant de circuit manquant.')
-      setLoading(false)
-      return
-    }
-
+  // === Charger les référentiels statiques (une seule fois au montage) ===
+  const fetchStaticRefs = async () => {
     try {
-      setLoading(true)
-      const [circuitData, etapesData, statutsData, typeDocuments, rolesData, transitionsData] = await Promise.all([
-        circuitService.getById(id),
-        etapeService.getByCircuitId(id),
+      const [statutsData, typeDocuments, rolesData] = await Promise.all([
         statutService.getAll(),
         typeDocumentService.getAll({
           type_ref: "type_document"
         }),
         roleService.getAll(),
-        transitionService.getByCircuitId(id),
       ])
-      setCircuit(circuitData)
-      const etapesArray = Array.isArray(etapesData)
-        ? etapesData
-        : (etapesData &&
-            typeof etapesData === 'object' &&
-            'data' in (etapesData as Record<string, unknown>) &&
-            Array.isArray((etapesData as { data: unknown }).data)
-            ? ((etapesData as { data: Etape[] }).data ?? [])
-            : [])
-      setEtapes(etapesArray)
-      const statutsArray = Array.isArray(statutsData) 
-        ? statutsData 
-        : (statutsData && typeof statutsData === 'object' && 'data' in statutsData 
-          ? (statutsData as { data: Statut[] }).data 
+      const statutsArray = Array.isArray(statutsData)
+        ? statutsData
+        : (statutsData && typeof statutsData === 'object' && 'data' in statutsData
+          ? (statutsData as { data: Statut[] }).data
           : [])
       setStatuts(statutsArray)
-      const typeDocumentsArray = Array.isArray(typeDocuments) 
-        ? typeDocuments 
-        : (typeDocuments && typeof typeDocuments === 'object' && 'data' in typeDocuments 
-          ? (typeDocuments as { data: TypeDocument[] }).data 
+      const typeDocumentsArray = Array.isArray(typeDocuments)
+        ? typeDocuments
+        : (typeDocuments && typeof typeDocuments === 'object' && 'data' in typeDocuments
+          ? (typeDocuments as { data: TypeDocument[] }).data
           : [])
       setTypeDocuments(typeDocumentsArray);
       const rawRoles = Array.isArray(rolesData)
@@ -170,6 +165,36 @@ const CircuitDetailPage: React.FC = () => {
         })
         .filter((r) => Boolean(r.code))
       setRoles(normalizedRoles)
+    } catch (err: any) {
+      setError(err.message ?? 'Erreur lors du chargement des référentiels')
+    }
+  }
+
+  // === Charger uniquement le circuit, ses étapes et ses transitions ===
+  const fetchCircuitData = async () => {
+    if (!id) {
+      setError('Identifiant de circuit manquant.')
+      setLoading(false)
+      return
+    }
+
+    try {
+      setLoading(true)
+      const [circuitData, etapesData, transitionsData] = await Promise.all([
+        circuitService.getById(id),
+        etapeService.getByCircuitId(id),
+        transitionService.getByCircuitId(id),
+      ])
+      setCircuit(circuitData)
+      const etapesArray = Array.isArray(etapesData)
+        ? etapesData
+        : (etapesData &&
+            typeof etapesData === 'object' &&
+            'data' in (etapesData as Record<string, unknown>) &&
+            Array.isArray((etapesData as { data: unknown }).data)
+            ? ((etapesData as { data: Etape[] }).data ?? [])
+            : [])
+      setEtapes(etapesArray)
       const transitionsArray = Array.isArray(transitionsData)
         ? transitionsData
         : (transitionsData &&
@@ -187,7 +212,11 @@ const CircuitDetailPage: React.FC = () => {
   }
 
   useEffect(() => {
-    fetchData()
+    fetchStaticRefs()
+  }, [])
+
+  useEffect(() => {
+    fetchCircuitData()
   }, [id])
 
   // === Ajouter une étape ===
@@ -224,8 +253,11 @@ const CircuitDetailPage: React.FC = () => {
         circuit_id: id,
         code: formEtape.code.trim(),
         libelle: formEtape.libelle.trim(),
+        type_etape: formEtape.type_etape ? String(formEtape.type_etape) : null,
         ordre: formEtape.ordre || 0,
         auto_advance: formEtape.auto_advance || false,
+        est_initiale: formEtape.est_initiale || false,
+        est_finale: formEtape.est_finale || false,
         statut_id: formEtape.statut_id,
         roles: (formEtape.roles || []).filter((role): role is string => Boolean(role)),
         pieces: piecesValides
@@ -237,14 +269,17 @@ const CircuitDetailPage: React.FC = () => {
       setFormEtape({
         code: '',
         libelle: '',
+        type_etape: '',
         ordre: 0,
         auto_advance: false,
+        est_initiale: false,
+        est_finale: false,
         statut_id: '',
         pieces: [],
         roles: []
       })
       setOpenAddEtape(false)
-      await fetchData()
+      await fetchCircuitData()
     } catch (err: any) {
       console.error('❌ Erreur lors de l\'ajout de l\'étape:', err)
       console.error('📋 Réponse complète:', err.response?.data)
@@ -290,9 +325,9 @@ const CircuitDetailPage: React.FC = () => {
     if (!confirm('Supprimer cette étape ?')) return
     try {
       await etapeService.remove(etapeId)
-      await fetchData()
+      await fetchCircuitData()
     } catch (err: any) {
-      setError(err.message ?? 'Erreur lors de la suppression')
+      setError(err.response?.data?.message ?? err.message ?? 'Erreur lors de la suppression')
     }
   }
 
@@ -302,8 +337,11 @@ const CircuitDetailPage: React.FC = () => {
     setFormEtape({
       code: etape.code || '',
       libelle: etape.libelle || '',
+      type_etape: etape.type_etape || '',
       ordre: etape.ordre || 0,
       auto_advance: etape.auto_advance || false,
+      est_initiale: etape.est_initiale || false,
+      est_finale: etape.est_finale || false,
       statut_id: etape.statut_id || '',
       pieces: etape.pieces || [],
       roles: Array.isArray(etape.roles)
@@ -321,8 +359,11 @@ const CircuitDetailPage: React.FC = () => {
     setFormEtape({
       code: '',
       libelle: '',
+      type_etape: '',
       ordre: 0,
       auto_advance: false,
+      est_initiale: false,
+      est_finale: false,
       statut_id: '',
       pieces: [],
       roles: []
@@ -364,8 +405,11 @@ const CircuitDetailPage: React.FC = () => {
         circuit_id: id,
         code: formEtape.code.trim(),
         libelle: formEtape.libelle.trim(),
+        type_etape: formEtape.type_etape ? String(formEtape.type_etape) : null,
         ordre: formEtape.ordre || 0,
         auto_advance: formEtape.auto_advance || false,
+        est_initiale: formEtape.est_initiale || false,
+        est_finale: formEtape.est_finale || false,
         statut_id: formEtape.statut_id || '',
         roles: (formEtape.roles || []).filter((role): role is string => Boolean(role)),
         pieces: piecesValides
@@ -376,7 +420,7 @@ const CircuitDetailPage: React.FC = () => {
       
       await etapeService.update(editingEtapeId, payload)
       handleCloseEditEtape()
-      await fetchData()
+      await fetchCircuitData()
     } catch (err: any) {
       console.error('❌ Erreur lors de la modification de l\'étape:', err)
       console.error('📋 Réponse complète:', err.response?.data)
@@ -427,11 +471,12 @@ const CircuitDetailPage: React.FC = () => {
         circuit_id: "",
         code: "",
         libelle: "",
+        type: "STANDARD",
         source_etape_id: "",
         cible_etape_id: "",
       })
       setOpenAddTransition(false)
-      await fetchData()
+      await fetchCircuitData()
     } catch (err: any) {
       setErrorForm(err.message ?? 'Erreur lors de l’ajout de la transition')
     }
@@ -441,7 +486,7 @@ const CircuitDetailPage: React.FC = () => {
     if (!confirm('Supprimer cette transition ?')) return
     try {
       await transitionService.remove(etapeId)
-      await fetchData()
+      await fetchCircuitData()
     } catch (err: any) {
       setError(err.message ?? 'Erreur lors de la suppression')
     }
@@ -580,7 +625,7 @@ const CircuitDetailPage: React.FC = () => {
                       {etape.libelle}
                     </Typography>
                     <Typography variant="body2" color="text.secondary">
-                      Code : {etape.code} — Ordre : {etape.ordre}
+                      Code : {etape.code} — Ordre : {etape.ordre}{etape.type_etape ? ` — Type : ${etape.type_etape}` : ''}
                     </Typography>
                     <Typography variant="body2">
                       {etape.auto_advance ? '⏩ Passage automatique' : '🕹️ Manuel'}
@@ -744,6 +789,25 @@ const CircuitDetailPage: React.FC = () => {
 
             <Grid item xs={12} md={6}>
               <FormControl fullWidth margin="normal">
+                <InputLabel>Type fonctionnel d'étape</InputLabel>
+                <Select
+                  value={formEtape.type_etape ?? ''}
+                  label="Type fonctionnel d'étape"
+                  onChange={(e) =>
+                    setFormEtape({ ...formEtape, type_etape: e.target.value as string })
+                  }
+                >
+                  {ETAPE_TYPE_OPTIONS.map((opt) => (
+                    <MenuItem key={opt.value || 'auto'} value={opt.value}>
+                      {opt.label}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            </Grid>
+
+            <Grid item xs={12} md={6}>
+              <FormControl fullWidth margin="normal">
                 <InputLabel>Statut associé</InputLabel>
                 <Select
                   value={formEtape.statut_id ?? ''}
@@ -803,7 +867,7 @@ const CircuitDetailPage: React.FC = () => {
             </Grid>
 
 
-            <Grid item xs={12}>
+            <Grid item xs={12} display="flex" gap={2} flexWrap="wrap">
               <FormControlLabel
                 control={
                   <Checkbox
@@ -814,6 +878,28 @@ const CircuitDetailPage: React.FC = () => {
                   />
                 }
                 label="Passage automatique ?"
+              />
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={formEtape.est_initiale ?? false}
+                    onChange={(e) =>
+                      setFormEtape({ ...formEtape, est_initiale: e.target.checked })
+                    }
+                  />
+                }
+                label="Étape initiale"
+              />
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={formEtape.est_finale ?? false}
+                    onChange={(e) =>
+                      setFormEtape({ ...formEtape, est_finale: e.target.checked })
+                    }
+                  />
+                }
+                label="Étape finale (envoi CNEDDT)"
               />
             </Grid>
 
@@ -1037,6 +1123,23 @@ const CircuitDetailPage: React.FC = () => {
               </FormControl>
             </Grid>
 
+            <Grid item xs={12} md={6}>
+              <FormControl fullWidth margin="normal">
+                <InputLabel>Type de transition</InputLabel>
+                <Select
+                  value={formTransition.type ?? 'STANDARD'}
+                  label="Type de transition"
+                  onChange={(e) =>
+                    setFormTransition({ ...formTransition, type: e.target.value as Transition['type'] })
+                  }
+                >
+                  <MenuItem value="STANDARD">Standard</MenuItem>
+                  <MenuItem value="RETOUR">Retour</MenuItem>
+                  <MenuItem value="SEND_CNEDDT">Finalisation &amp; Envoi CNEDDT</MenuItem>
+                </Select>
+              </FormControl>
+            </Grid>
+
 
           </Grid>
         </DialogContent>
@@ -1101,6 +1204,25 @@ const CircuitDetailPage: React.FC = () => {
 
             <Grid item xs={12} md={6}>
               <FormControl fullWidth margin="normal">
+                <InputLabel>Type fonctionnel d'étape</InputLabel>
+                <Select
+                  value={formEtape.type_etape ?? ''}
+                  label="Type fonctionnel d'étape"
+                  onChange={(e) =>
+                    setFormEtape({ ...formEtape, type_etape: e.target.value as string })
+                  }
+                >
+                  {ETAPE_TYPE_OPTIONS.map((opt) => (
+                    <MenuItem key={opt.value || 'auto'} value={opt.value}>
+                      {opt.label}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            </Grid>
+
+            <Grid item xs={12} md={6}>
+              <FormControl fullWidth margin="normal">
                 <InputLabel>Statut associé</InputLabel>
                 <Select
                   value={formEtape.statut_id ?? ''}
@@ -1159,7 +1281,7 @@ const CircuitDetailPage: React.FC = () => {
               </FormControl>
             </Grid>
 
-            <Grid item xs={12}>
+            <Grid item xs={12} display="flex" gap={2} flexWrap="wrap">
               <FormControlLabel
                 control={
                   <Checkbox
@@ -1170,6 +1292,28 @@ const CircuitDetailPage: React.FC = () => {
                   />
                 }
                 label="Passage automatique ?"
+              />
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={formEtape.est_initiale ?? false}
+                    onChange={(e) =>
+                      setFormEtape({ ...formEtape, est_initiale: e.target.checked })
+                    }
+                  />
+                }
+                label="Étape initiale"
+              />
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={formEtape.est_finale ?? false}
+                    onChange={(e) =>
+                      setFormEtape({ ...formEtape, est_finale: e.target.checked })
+                    }
+                  />
+                }
+                label="Étape finale (envoi CNEDDT)"
               />
             </Grid>
 

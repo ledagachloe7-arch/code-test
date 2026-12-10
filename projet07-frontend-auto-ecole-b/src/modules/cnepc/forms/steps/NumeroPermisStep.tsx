@@ -35,7 +35,7 @@ import {
 import { Verified, CheckCircle, Info, Fingerprint, ConfirmationNumber, Close } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import { NumeroPermisParts, PermisFormatType } from '../types';
-import { buildNumeroPermis } from '../utils';
+import { buildNumeroPermis, isFicheEnregistrementNumeroFormat, containsPermisLetterX } from '../utils';
 import { dgdiService, isDgdiServiceUnavailableMessage } from '../../services';
 
 /** Permis retourné par l’API getChangePermis */
@@ -69,6 +69,8 @@ export interface DataCategorieItem {
   codification_code: string;
   valable_du: string;
   jusqu_au: string;
+  /** Numéro historique du permis d'origine (utilisé pour selected_permis_numeros sans être écrasé par la codification saisie). */
+  numero_permis?: string;
 }
 
 export function permisToDataCategorieItem(p: PermisFromApi): DataCategorieItem {
@@ -81,12 +83,14 @@ export function permisToDataCategorieItem(p: PermisFromApi): DataCategorieItem {
     if (!s || !s.trim()) return '';
     return s.trim().split(/\s+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
   };
+  const rawNum = (p.numero_permis || '').trim();
   return {
     classe: (p.categorie || '').trim(),
     ville: capitalizeVille(p.lieu_obtention),
-    codification_code: (p.numero_permis || '').trim() || '',
+    codification_code: rawNum,
     valable_du: formatDate(p.date_obtention),
     jusqu_au: formatDate(p.date_validite),
+    numero_permis: rawNum || undefined,
   };
 }
 
@@ -137,10 +141,44 @@ interface NumeroPermisStepProps {
   /** État DGDI issu du contexte (brouillon) — réhydratation au retour sur l’étape */
   persistedNumeroPermisDgdi?: { verified: boolean; bypass: boolean };
   onPersistNumeroPermisDgdi?: (state: { verified: boolean; bypass: boolean }) => void;
+  isManagedDuplicataCircuit?: boolean;
+  readonlyIdentity?: boolean;
 }
 
 const normalizeNumeroForCompare = (num: string): string =>
   (num || '').replace(/-/g, '').toUpperCase().trim();
+
+const normalizeIdentityText = (val: unknown): string =>
+  String(val ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+const normalizeBirthDateOnly = (val: unknown): string => {
+  const s = String(val ?? '').trim();
+  if (!s) return '';
+  return s.split('T')[0];
+};
+
+const isSameUsagerIdentity = (ref: PermisFromApi, cand: PermisFromApi): boolean => {
+  const rNom = normalizeIdentityText(ref.nom);
+  const cNom = normalizeIdentityText(cand.nom);
+  if (rNom && cNom && rNom !== cNom) return false;
+
+  const rPrenom = normalizeIdentityText(ref.prenom);
+  const cPrenom = normalizeIdentityText(cand.prenom);
+  if (rPrenom && cPrenom && rPrenom !== cPrenom) return false;
+
+  const rDate = normalizeBirthDateOnly(ref.date_naissance);
+  const cDate = normalizeBirthDateOnly(cand.date_naissance);
+  if (rDate && cDate && rDate !== cDate) return false;
+
+  const rLieu = normalizeIdentityText(ref.lieu_naissance);
+  const cLieu = normalizeIdentityText(cand.lieu_naissance);
+  if (rLieu && cLieu && rLieu !== cLieu) return false;
+
+  return true;
+};
+
+const getPermisModalRowKey = (p: PermisFromApi, index: number): string =>
+  `${String(p.id ?? p.numero_permis ?? 'row').trim()}__${String(p.categorie ?? '').trim()}__${index}`;
 
 export const NumeroPermisStep: React.FC<NumeroPermisStepProps> = ({
   numeroPermisParts,
@@ -168,6 +206,8 @@ export const NumeroPermisStep: React.FC<NumeroPermisStepProps> = ({
   onIdentityDataChange,
   persistedNumeroPermisDgdi,
   onPersistNumeroPermisDgdi,
+  isManagedDuplicataCircuit = false,
+  readonlyIdentity = false,
 }) => {
   const numPermisComplet = buildNumeroPermis(numeroPermisParts, format);
 
@@ -176,16 +216,24 @@ export const NumeroPermisStep: React.FC<NumeroPermisStepProps> = ({
   const openPermisModal = Boolean(permisListForSelection && permisListForSelection.length > 0);
 
   useEffect(() => {
-    if (!permisListForSelection?.length || !numPermisRecherche) return;
-    const searchNorm = normalizeNumeroForCompare(numPermisRecherche);
+    if (!permisListForSelection?.length) {
+      setSelectedPermisIds(new Set());
+      return;
+    }
+    const searchNorm = numPermisRecherche ? normalizeNumeroForCompare(numPermisRecherche) : '';
+    const refPermis =
+      (searchNorm
+        ? permisListForSelection.find((p) => normalizeNumeroForCompare(p.numero_permis || '') === searchNorm)
+        : undefined) || permisListForSelection[0];
+
     const toSelect = new Set<string>();
-    permisListForSelection.forEach((p) => {
-      const id = (p.id ?? p.numero_permis ?? '').toString();
-      if (id && normalizeNumeroForCompare(p.numero_permis || '') === searchNorm) toSelect.add(id);
+    permisListForSelection.forEach((p, index) => {
+      if (isSameUsagerIdentity(refPermis, p)) {
+        toSelect.add(getPermisModalRowKey(p, index));
+      }
     });
-    if (toSelect.size === 0 && permisListForSelection.length === 1) {
-      const p = permisListForSelection[0];
-      toSelect.add((p.id ?? p.numero_permis ?? '').toString());
+    if (toSelect.size === 0) {
+      toSelect.add(getPermisModalRowKey(permisListForSelection[0], 0));
     }
     setSelectedPermisIds(toSelect);
   }, [permisListForSelection, numPermisRecherche]);
@@ -201,34 +249,72 @@ export const NumeroPermisStep: React.FC<NumeroPermisStepProps> = ({
 
   const handleConfirmPermisSelection = () => {
     if (!permisListForSelection?.length) return;
-    const selected = permisListForSelection.filter((p) =>
-      selectedPermisIds.has((p.id ?? p.numero_permis ?? '').toString())
+    const selected = permisListForSelection.filter((p, index) =>
+      selectedPermisIds.has(getPermisModalRowKey(p, index))
     );
     if (selected.length === 0) return;
+
+    if (isManagedDuplicataCircuit) {
+      if (_isFicheEnregistre) {
+        const invalidFiche = selected.find((p) => !isFicheEnregistrementNumeroFormat(p.numero_permis || ''));
+        if (invalidFiche) {
+          toast.error(`Le numéro [${invalidFiche.numero_permis}] doit impérativement respecter le format 5 chiffres + X + 5 chiffres (ex: 19991X00004).`);
+          return;
+        }
+      } else {
+        const withX = selected.find((p) => containsPermisLetterX(p.numero_permis || ''));
+        if (withX) {
+          toast.error(`Le numéro [${withX.numero_permis}] contient la lettre X, interdite pour un DUPLICATA (Permis rose).`);
+          return;
+        }
+      }
+
+      const poolCategories = [...selected, ...permisListForSelection]
+        .flatMap((p) => String(p.categorie ?? '').split(/[,;/]+/))
+        .map((c) => c.trim().toUpperCase())
+        .filter(Boolean);
+      const needsB = selected.some((p) =>
+        String(p.categorie ?? '')
+          .split(/[,;/]+/)
+          .some((c) => ['C', 'D', 'E'].some((x) => c.trim().toUpperCase().startsWith(x)))
+      );
+      const hasB = poolCategories.some((c) => c === 'B' || c.startsWith('BE'));
+      if (needsB && !hasB) {
+        toast.error('Les catégories C, D et E ne peuvent pas être présentes sans permis B dans l’historique (F, A1, A sont autorisées sans B).');
+        return;
+      }
+    }
+
     const dataCategorie = selected.map(permisToDataCategorieItem);
     const searchNorm = normalizeNumeroForCompare(numPermisRecherche);
     const principal =
-      selected.find((p) => normalizeNumeroForCompare(p.numero_permis || '') === searchNorm) || selected[0];
+      (_isFicheEnregistre
+        ? selected.find((p) => isFicheEnregistrementNumeroFormat(p.numero_permis || ''))
+        : null) ||
+      selected.find((p) => normalizeNumeroForCompare(p.numero_permis || '') === searchNorm) ||
+      selected[0];
 
     // Pré-remplir immédiatement le formulaire d'identité avec les données sélectionnées,
     // sans attendre le retour/propagation du contexte parent.
+    const rowWithId = selected.find((p) => p.nom || p.prenom || p.date_naissance) || principal;
     const immediateIdentityData = {
-      nom: principal.nom || '',
-      prenom: principal.prenom || '',
-      dateNaissance: principal.date_naissance ? String(principal.date_naissance).split('T')[0] : '',
-      lieuNaissance: principal.lieu_naissance || '',
-      numeroIdentite: principal.numero_identite || '',
+      nom: rowWithId.nom || '',
+      prenom: rowWithId.prenom || '',
+      dateNaissance: rowWithId.date_naissance ? String(rowWithId.date_naissance).split('T')[0] : '',
+      lieuNaissance: rowWithId.lieu_naissance || '',
+      numeroIdentite: rowWithId.numero_identite || '',
     };
     updateIdentityData(immediateIdentityData);
 
     const canAutoLock =
-      !!immediateIdentityData.nom.trim() &&
-      !!immediateIdentityData.prenom.trim() &&
-      !!immediateIdentityData.dateNaissance.trim();
+      readonlyIdentity ||
+      (!!immediateIdentityData.nom.trim() &&
+        !!immediateIdentityData.prenom.trim() &&
+        !!immediateIdentityData.dateNaissance.trim());
     setIsAutocompleted(canAutoLock);
 
-    // Si des champs d'identité sont incomplets, on force l'ouverture du formulaire.
-    if (!immediateIdentityData.dateNaissance || !immediateIdentityData.numeroIdentite) {
+    // Si des champs d'identité sont incomplets et hors mode lecture seule, on ouvre le formulaire.
+    if (!readonlyIdentity && (!immediateIdentityData.dateNaissance || !immediateIdentityData.numeroIdentite)) {
       setShowIdentityVerification(true);
     }
 
@@ -1030,65 +1116,46 @@ export const NumeroPermisStep: React.FC<NumeroPermisStepProps> = ({
                 label="Province"
                 value={numeroPermisParts.province}
                 onChange={(e) => {
-                  const value = e.target.value.replace(/[^1-9]/g, '').slice(0, 1);
+                  const value = _isFicheEnregistre
+                    ? e.target.value.replace(/\D/g, '').slice(0, 1)
+                    : e.target.value.replace(/[^1-9]/g, '').slice(0, 1);
                   onNumeroPermisPartsChange({ ...numeroPermisParts, province: value });
                 }}
                 fullWidth
                 required
                 disabled={loading}
                 placeholder="1"
-                helperText="1 à 9"
+                helperText={_isFicheEnregistre ? '1 chiffre (0 à 9)' : '1 à 9'}
                 inputProps={{ maxLength: 1 }}
               />
             </Grid>
             <Grid item xs={12} sm={2}>
-              {availableCategories.length > 1 && permisVerified ? (
-                <FormControl fullWidth required>
-                  <InputLabel>Catégorie</InputLabel>
-                  <Select
-                    value={numeroPermisParts.categorie || ''}
-                    onChange={(e) => {
-                      const nouvelleCategorie = String(e.target.value).toUpperCase().trim();
-                      console.log('✅ [NumeroPermisStep] Catégorie sélectionnée dans le select:', {
-                        nouvelleCategorie,
-                        ancienneCategorie: numeroPermisParts.categorie,
-                        numeroPermisParts: numeroPermisParts,
-                      });
-                      const updatedParts = { ...numeroPermisParts, categorie: nouvelleCategorie };
-                      console.log('✅ [NumeroPermisStep] Mise à jour numeroPermisParts:', updatedParts);
-                      onNumeroPermisPartsChange(updatedParts);
-                    }}
-                    label="Catégorie"
-                    disabled={loading}
-                    required
-                  >
-                    {availableCategories.map((cat) => (
-                      <MenuItem key={cat} value={cat}>
-                        {cat}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                  <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
-                    Plusieurs catégories détectées, veuillez choisir
-                  </Typography>
-                </FormControl>
-              ) : (
-                <TextField
-                  label="Catégorie"
-                  value={numeroPermisParts.categorie || ''}
-                  onChange={(e) => {
-                    const value = e.target.value.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 1);
-                    console.log('✅ [NumeroPermisStep] Catégorie saisie:', value);
-                    onNumeroPermisPartsChange({ ...numeroPermisParts, categorie: value });
-                  }}
-                  fullWidth
-                  required
-                  disabled={loading || (availableCategories.length > 1 && permisVerified)}
-                  placeholder="A"
-                  helperText={permisVerified && numeroPermisParts.categorie ? `Catégorie: ${numeroPermisParts.categorie}` : "1 lettre"}
-                  inputProps={{ maxLength: 1 }}
-                />
-              )}
+              <TextField
+                label="Code / Cat."
+                value={numeroPermisParts.categorie || ''}
+                onChange={(e) => {
+                  if (permisVerified && isManagedDuplicataCircuit) return;
+                  const value = e.target.value.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 1);
+                  onNumeroPermisPartsChange({ ...numeroPermisParts, categorie: value });
+                }}
+                fullWidth
+                required
+                disabled={loading}
+                error={
+                  (_isFicheEnregistre && Boolean(numeroPermisParts.categorie) && numeroPermisParts.categorie.toUpperCase() !== 'X') ||
+                  (!_isFicheEnregistre && isManagedDuplicataCircuit && numeroPermisParts.categorie?.toUpperCase() === 'X')
+                }
+                InputProps={{ readOnly: Boolean(permisVerified && isManagedDuplicataCircuit) }}
+                placeholder={_isFicheEnregistre ? 'X' : 'B'}
+                helperText={
+                  _isFicheEnregistre
+                    ? 'Impératif : X (format 5 chiffres + X + 5 chiffres)'
+                    : isManagedDuplicataCircuit
+                      ? 'Permis rose : sans la lettre X'
+                      : (numeroPermisParts.categorie ? `Code: ${numeroPermisParts.categorie}` : '1 lettre')
+                }
+                inputProps={{ maxLength: 1 }}
+              />
             </Grid>
             <Grid item xs={12} sm={5}>
               <TextField
@@ -1215,8 +1282,14 @@ export const NumeroPermisStep: React.FC<NumeroPermisStepProps> = ({
           </Alert>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
             {permisListForSelection?.map((p, index) => {
-              const id = (p.id ?? p.numero_permis ?? '').toString();
+              const id = getPermisModalRowKey(p, index);
               const checked = selectedPermisIds.has(id);
+              const searchNorm = numPermisRecherche ? normalizeNumeroForCompare(numPermisRecherche) : '';
+              const refPermis =
+                (searchNorm
+                  ? permisListForSelection.find((x) => normalizeNumeroForCompare(x.numero_permis || '') === searchNorm)
+                  : undefined) || permisListForSelection[0];
+              const sameIdentity = isSameUsagerIdentity(refPermis, p);
               const fmt = (d: string | null | undefined) => (d ? d.split('T')[0] : '—');
               const knownKeys = new Set(['id','numero_identite','nom','prenom','sexe','nationalite','date_naissance','lieu_naissance','numero_permis','type_permis','categorie','date_obtention','lieu_obtention','date_validite','numero_origine_permis','lieu_origine','date_renou1','date_renou2','date_renou3']);
               const extraFields = Object.entries(p).filter(([k]) => !knownKeys.has(k)).map(([k, v]) => ({
@@ -1254,6 +1327,9 @@ export const NumeroPermisStep: React.FC<NumeroPermisStepProps> = ({
                       )}
                       {checked && (
                         <Chip label="Sélectionné" color="primary" size="small" variant="filled" />
+                      )}
+                      {!sameIdentity && (
+                        <Chip label="Identité / naissance différente" color="warning" size="small" variant="outlined" />
                       )}
                     </Box>
                     <Paper variant="outlined" sx={{ overflow: 'hidden' }}>
@@ -1425,26 +1501,28 @@ export const NumeroPermisStep: React.FC<NumeroPermisStepProps> = ({
               <TextField
                 label="Nom"
                 value={identityData.nom}
-                onChange={(e) => updateIdentityData({ ...identityData, nom: e.target.value })}
+                onChange={(e) => { if (!readonlyIdentity) updateIdentityData({ ...identityData, nom: e.target.value }); }}
                 fullWidth
-                required
+                required={!readonlyIdentity}
                 disabled={loading || verifyingIdentity || identityVerified}
+                InputProps={{ readOnly: readonlyIdentity }}
                 placeholder="OBAME"
-                error={!identityData.nom.trim()}
-                helperText={!identityData.nom.trim() ? 'Champ obligatoire a renseigner' : ''}
+                error={!readonlyIdentity && !identityData.nom.trim()}
+                helperText={readonlyIdentity ? 'Lecture seule depuis h_permis' : (!identityData.nom.trim() ? 'Champ obligatoire a renseigner' : '')}
               />
             </Grid>
             <Grid item xs={12} sm={6}>
               <TextField
                 label="Prénom"
                 value={identityData.prenom}
-                onChange={(e) => updateIdentityData({ ...identityData, prenom: e.target.value })}
+                onChange={(e) => { if (!readonlyIdentity) updateIdentityData({ ...identityData, prenom: e.target.value }); }}
                 fullWidth
-                required
+                required={!readonlyIdentity}
                 disabled={loading || verifyingIdentity || identityVerified}
+                InputProps={{ readOnly: readonlyIdentity }}
                 placeholder="Gad Erwin"
-                error={!identityData.prenom.trim()}
-                helperText={!identityData.prenom.trim() ? 'Champ obligatoire a renseigner' : ''}
+                error={!readonlyIdentity && !identityData.prenom.trim()}
+                helperText={readonlyIdentity ? 'Lecture seule depuis h_permis' : (!identityData.prenom.trim() ? 'Champ obligatoire a renseigner' : '')}
               />
             </Grid>
             <Grid item xs={12} sm={6}>
@@ -1452,39 +1530,42 @@ export const NumeroPermisStep: React.FC<NumeroPermisStepProps> = ({
                 label="Date de naissance"
                 type="date"
                 value={identityData.dateNaissance}
-                onChange={(e) => updateIdentityData({ ...identityData, dateNaissance: e.target.value })}
+                onChange={(e) => { if (!readonlyIdentity) updateIdentityData({ ...identityData, dateNaissance: e.target.value }); }}
                 fullWidth
-                required
+                required={!readonlyIdentity}
                 disabled={loading || verifyingIdentity || identityVerified}
+                InputProps={{ readOnly: readonlyIdentity }}
                 InputLabelProps={{ shrink: true }}
-                error={!identityData.dateNaissance.trim()}
-                helperText={!identityData.dateNaissance.trim() ? 'Champ obligatoire a renseigner' : ''}
+                error={!readonlyIdentity && !identityData.dateNaissance.trim()}
+                helperText={readonlyIdentity ? 'Lecture seule depuis h_permis' : (!identityData.dateNaissance.trim() ? 'Champ obligatoire a renseigner' : '')}
               />
             </Grid>
             <Grid item xs={12} sm={6}>
               <TextField
                 label="Lieu de naissance"
                 value={identityData.lieuNaissance}
-                onChange={(e) => updateIdentityData({ ...identityData, lieuNaissance: e.target.value })}
+                onChange={(e) => { if (!readonlyIdentity) updateIdentityData({ ...identityData, lieuNaissance: e.target.value }); }}
                 fullWidth
-                required
+                required={!readonlyIdentity}
                 disabled={loading || verifyingIdentity || identityVerified}
+                InputProps={{ readOnly: readonlyIdentity }}
                 placeholder="Gabon, Libreville"
-                error={!identityData.lieuNaissance.trim()}
-                helperText={!identityData.lieuNaissance.trim() ? 'Champ obligatoire a renseigner' : ''}
+                error={!readonlyIdentity && !identityData.lieuNaissance.trim()}
+                helperText={readonlyIdentity ? 'Lecture seule depuis h_permis' : (!identityData.lieuNaissance.trim() ? 'Champ obligatoire a renseigner' : '')}
               />
             </Grid>
             <Grid item xs={12}>
               <TextField
                 label="Numéro d'identité"
                 value={identityData.numeroIdentite}
-                onChange={(e) => updateIdentityData({ ...identityData, numeroIdentite: e.target.value.toUpperCase() })}
+                onChange={(e) => { if (!readonlyIdentity) updateIdentityData({ ...identityData, numeroIdentite: e.target.value.toUpperCase() }); }}
                 fullWidth
-                required
+                required={!readonlyIdentity}
                 disabled={loading || verifyingIdentity || identityVerified}
+                InputProps={{ readOnly: readonlyIdentity }}
                 placeholder="1234567890123"
-                error={!identityData.numeroIdentite.trim()}
-                helperText={!identityData.numeroIdentite.trim() ? 'Champ obligatoire a renseigner' : "Numéro de pièce d'identité"}
+                error={!readonlyIdentity && !identityData.numeroIdentite.trim()}
+                helperText={readonlyIdentity ? 'Lecture seule depuis h_permis' : (!identityData.numeroIdentite.trim() ? 'Champ obligatoire a renseigner' : "Numéro de pièce d'identité")}
               />
             </Grid>
           </Grid>

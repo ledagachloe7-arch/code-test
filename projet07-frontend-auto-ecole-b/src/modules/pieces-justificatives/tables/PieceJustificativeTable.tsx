@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Box,
   Paper,
@@ -10,7 +10,6 @@ import {
   TableHead,
   TableRow,
   TablePagination,
-  IconButton,
   Button,
   TextField,
   InputAdornment,
@@ -20,103 +19,93 @@ import {
   DialogTitle,
   DialogContent,
   DialogActions,
-  Menu,
   MenuItem,
-  ListItemIcon,
-  ListItemText,
   Chip,
+  FormControl,
+  InputLabel,
+  Select,
 } from '@mui/material';
 import {
   Search,
   Add,
-  MoreVert,
   Edit,
   Delete,
 } from '@mui/icons-material';
-import { API_ENDPOINTS } from '../../../shared/constants/api';
-import { PieceJustificative, PieceJustificativeListResponse } from '../types/piece-justificative';
-import { pieceJustificativeService } from '../services/piece-justificative.service';
-import PieceJustificativeForm from '../forms/PieceJustificativeForm';
-
-const DELETE_PIECE_ENABLED = API_ENDPOINTS.PIECES_JUSTIFICATIVES.DELETE_ENABLED;
+import { referentielService } from '../../cnepc/services/referentiel.service';
+import type { Referentiel } from '../../cnepc/types';
 
 interface PieceJustificativeTableProps {
   refreshTrigger?: number;
 }
 
 const PieceJustificativeTable: React.FC<PieceJustificativeTableProps> = ({ refreshTrigger }) => {
-  const [piecesJustificatives, setPiecesJustificatives] = useState<PieceJustificative[]>([]);
+  const [typeDocuments, setTypeDocuments] = useState<Referentiel[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(15);
-  const [total, setTotal] = useState(0);
   const [searchTerm, setSearchTerm] = useState('');
 
   // États pour les modales
   const [formOpen, setFormOpen] = useState(false);
-  const [selectedPieceJustificative, setSelectedPieceJustificative] = useState<PieceJustificative | undefined>();
+  const [editingItem, setEditingItem] = useState<Referentiel | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formData, setFormData] = useState({
+    code: '',
+    libelle: '',
+    description: '',
+    statut: true,
+  });
+
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [pieceJustificativeToDelete, setPieceJustificativeToDelete] = useState<PieceJustificative | null>(null);
+  const [itemToDelete, setItemToDelete] = useState<Referentiel | null>(null);
 
-  // Menu contextuel
-  const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
-  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
-
-  /** Id récemment supprimé : on l'exclut du prochain chargement au cas où le backend renverrait encore l'item (cache). */
-  const lastDeletedIdRef = useRef<string | null>(null);
-
-  // Charger les pièces justificatives
-  const loadPiecesJustificatives = async () => {
+  // Charger les types de documents (referentiels avec type_ref = 'type_document')
+  const loadTypeDocuments = async () => {
     setLoading(true);
     setError(null);
 
     try {
-      const response: PieceJustificativeListResponse = await pieceJustificativeService.getPiecesJustificatives(
-        page + 1,
-        rowsPerPage,
-        { search: searchTerm }
-      );
-
-      const excludedId = lastDeletedIdRef.current;
-      if (excludedId) lastDeletedIdRef.current = null;
-
-      // Gérer les cas où la réponse n'a pas la structure attendue
-      if (response && response.data) {
-        const list = Array.isArray(response.data) ? response.data : [];
-        const excludedIdStr = excludedId ? String(excludedId) : null;
-        const filtered =
-          excludedIdStr ? list.filter((p: PieceJustificative) => String(p.id) !== excludedIdStr) : list;
-        const serverStillHadDeleted =
-          excludedIdStr && list.some((p: PieceJustificative) => String(p.id) === excludedIdStr);
-        const totalCount =
-          response.meta?.total != null
-            ? serverStillHadDeleted
-              ? Math.max(0, response.meta.total - 1)
-              : response.meta.total
-            : filtered.length;
-        setPiecesJustificatives(filtered);
-        setTotal(totalCount);
-      } else {
-        setPiecesJustificatives([]);
-        setTotal(0);
-      }
+      const response = await referentielService.getReferentiels(1, 200, {
+        type_ref: 'type_document',
+      });
+      const list = Array.isArray(response?.data)
+        ? response.data
+        : (response as any)?.data?.data ?? [];
+      setTypeDocuments(Array.isArray(list) ? list : []);
     } catch (err: any) {
-      console.error('Erreur lors du chargement des pièces justificatives:', err);
-      setError(err.response?.data?.message || err.message || 'Erreur lors du chargement des pièces justificatives');
-      setPiecesJustificatives([]);
-      setTotal(0);
+      console.error('Erreur lors du chargement des types de documents:', err);
+      setError(
+        err?.response?.data?.message ||
+          err?.message ||
+          'Erreur lors du chargement des pièces justificatives (type_document)'
+      );
+      setTypeDocuments([]);
     } finally {
       setLoading(false);
     }
   };
 
-  // Effet pour charger les données
   useEffect(() => {
-    loadPiecesJustificatives();
-  }, [page, rowsPerPage, searchTerm, refreshTrigger]);
+    loadTypeDocuments();
+  }, [refreshTrigger]);
 
-  // Gestion de la pagination
+  const filteredItems = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return typeDocuments;
+    return typeDocuments.filter(
+      (item) =>
+        String(item.code || '').toLowerCase().includes(q) ||
+        String(item.libelle || '').toLowerCase().includes(q) ||
+        String(item.description || '').toLowerCase().includes(q)
+    );
+  }, [typeDocuments, searchTerm]);
+
+  const paginatedItems = useMemo(() => {
+    const start = page * rowsPerPage;
+    return filteredItems.slice(start, start + rowsPerPage);
+  }, [filteredItems, page, rowsPerPage]);
+
   const handleChangePage = (_event: unknown, newPage: number) => {
     setPage(newPage);
   };
@@ -126,89 +115,97 @@ const PieceJustificativeTable: React.FC<PieceJustificativeTableProps> = ({ refre
     setPage(0);
   };
 
-  // Gestion de la recherche
   const handleSearchChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     setSearchTerm(event.target.value);
     setPage(0);
   };
 
-  // Gestion du menu contextuel
-  const handleMenuOpen = (event: React.MouseEvent<HTMLElement>, pieceJustificativeId: string) => {
-    setAnchorEl(event.currentTarget);
-    setSelectedRowId(pieceJustificativeId);
+  const handleAddNew = () => {
+    setEditingItem(null);
+    setFormData({
+      code: '',
+      libelle: '',
+      description: '',
+      statut: true,
+    });
+    setFormOpen(true);
   };
 
-  const handleMenuClose = () => {
-    setAnchorEl(null);
-    setSelectedRowId(null);
+  const handleEditItem = (target: Referentiel) => {
+    setEditingItem(target);
+    setFormData({
+      code: target.code || '',
+      libelle: target.libelle || '',
+      description: target.description || '',
+      statut: target.statut ?? true,
+    });
+    setFormOpen(true);
   };
 
-  // Actions du menu
-  const handleEdit = () => {
-    const pieceJustificative = piecesJustificatives.find((pj) => pj.id === selectedRowId);
-    if (pieceJustificative) {
-      setSelectedPieceJustificative(pieceJustificative);
-      setFormOpen(true);
+  const handleDeleteItem = (target: Referentiel) => {
+    setItemToDelete(target);
+    setDeleteDialogOpen(true);
+  };
+
+  const handleFormSave = async () => {
+    if (!formData.code.trim() || !formData.libelle.trim()) {
+      setError('Le code et le libellé sont obligatoires.');
+      return;
     }
-    handleMenuClose();
-  };
-
-  const handleDelete = () => {
-    if (!DELETE_PIECE_ENABLED) return;
-    const pieceJustificative = piecesJustificatives.find((pj) => pj.id === selectedRowId);
-    if (pieceJustificative) {
-      setPieceJustificativeToDelete(pieceJustificative);
-      setDeleteDialogOpen(true);
-    }
-    handleMenuClose();
-  };
-
-  // Confirmer la suppression (le backend attend l'UUID dans l'URL)
-  const confirmDelete = async () => {
-    if (!pieceJustificativeToDelete) return;
-
-    const uuid =
-      pieceJustificativeToDelete.pieces_justificative ??
-      pieceJustificativeToDelete.id;
-    const deletedId = String(uuid);
-
+    setSaving(true);
+    setError(null);
     try {
-      await pieceJustificativeService.deletePieceJustificative(deletedId);
-      lastDeletedIdRef.current = deletedId;
+      if (editingItem) {
+        await referentielService.updateReferentiel(String(editingItem.id), {
+          code: formData.code.trim(),
+          libelle: formData.libelle.trim(),
+          type_ref: 'type_document',
+          description: formData.description.trim() || undefined,
+          statut: formData.statut,
+        });
+      } else {
+        await referentielService.createReferentiel({
+          code: formData.code.trim(),
+          libelle: formData.libelle.trim(),
+          type_ref: 'type_document',
+          description: formData.description.trim() || undefined,
+          statut: formData.statut,
+        });
+      }
+      setFormOpen(false);
+      setEditingItem(null);
+      await loadTypeDocuments();
+    } catch (err: any) {
+      console.error('Erreur lors de la sauvegarde:', err);
+      setError(
+        err?.response?.data?.message ||
+          err?.message ||
+          'Erreur lors de l’enregistrement de la pièce justificative'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!itemToDelete) return;
+    try {
+      await referentielService.deleteReferentiel(String(itemToDelete.id));
       setDeleteDialogOpen(false);
-      setPieceJustificativeToDelete(null);
+      setItemToDelete(null);
       setError(null);
-      setPiecesJustificatives((prev) => prev.filter((p) => String(p.id) !== deletedId));
-      setTotal((prev) => Math.max(0, prev - 1));
-      // pouvait réafficher la pièce (cache backend) et donner l’impression qu’elle se doublait.
+      await loadTypeDocuments();
     } catch (err: any) {
       console.error('Erreur lors de la suppression:', err);
-      setError(err.response?.data?.message || 'Erreur lors de la suppression');
+      setError(err?.response?.data?.message || err?.message || 'Erreur lors de la suppression');
     }
-  };
-
-  // Gestion du formulaire
-  const handleFormSuccess = () => {
-    setFormOpen(false);
-    setSelectedPieceJustificative(undefined);
-    loadPiecesJustificatives();
-  };
-
-  const handleFormCancel = () => {
-    setFormOpen(false);
-    setSelectedPieceJustificative(undefined);
-  };
-
-  const handleAddNew = () => {
-    setSelectedPieceJustificative(undefined);
-    setFormOpen(true);
   };
 
   return (
     <Box>
       <Paper sx={{ p: 2, mb: 2 }}>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-          <Typography variant="h6">Pièces justificatives</Typography>
+          <Typography variant="h6">Pièces justificatives (Types de documents)</Typography>
           <Button variant="contained" startIcon={<Add />} onClick={handleAddNew}>
             Ajouter
           </Button>
@@ -217,7 +214,7 @@ const PieceJustificativeTable: React.FC<PieceJustificativeTableProps> = ({ refre
         <TextField
           fullWidth
           variant="outlined"
-          placeholder="Rechercher une pièce justificative..."
+          placeholder="Rechercher un type de document..."
           value={searchTerm}
           onChange={handleSearchChange}
           InputProps={{
@@ -240,60 +237,76 @@ const PieceJustificativeTable: React.FC<PieceJustificativeTableProps> = ({ refre
           <Table>
             <TableHead>
               <TableRow>
-                <TableCell>Code</TableCell>
                 <TableCell>Libellé</TableCell>
-                <TableCell>Format</TableCell>
-                <TableCell>Obligatoire</TableCell>
-                <TableCell>Date de livraison</TableCell>
-                <TableCell>Date d'expiration</TableCell>
+                <TableCell>Codes</TableCell>
+                <TableCell>Type</TableCell>
+                <TableCell>Description</TableCell>
+                <TableCell>Statut</TableCell>
                 <TableCell align="right">Actions</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
               {loading ? (
                 <TableRow>
-                  <TableCell colSpan={7} align="center">
+                  <TableCell colSpan={6} align="center">
                     <CircularProgress />
                   </TableCell>
                 </TableRow>
-              ) : !piecesJustificatives || piecesJustificatives.length === 0 ? (
+              ) : paginatedItems.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} align="center">
+                  <TableCell colSpan={6} align="center">
                     <Typography variant="body2" color="text.secondary">
                       Aucune pièce justificative trouvée
                     </Typography>
                   </TableCell>
                 </TableRow>
               ) : (
-                piecesJustificatives.map((pieceJustificative) => (
-                  <TableRow key={pieceJustificative.id} hover>
-                    <TableCell>{pieceJustificative.code}</TableCell>
-                    <TableCell>{pieceJustificative.libelle}</TableCell>
-                    <TableCell>{pieceJustificative.format_attendu || '-'}</TableCell>
+                paginatedItems.map((item) => (
+                  <TableRow key={item.id} hover>
+                    <TableCell>
+                      <Typography variant="body2" fontWeight="medium">
+                        {item.libelle}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>
+                      <Chip label={item.code} size="small" variant="outlined" />
+                    </TableCell>
+                    <TableCell>
+                      <Typography variant="body2" color="text.secondary">
+                        {item.type_ref}
+                      </Typography>
+                    </TableCell>
+                    <TableCell>
+                      <Typography variant="body2" color="text.secondary">
+                        {item.description || '-'}
+                      </Typography>
+                    </TableCell>
                     <TableCell>
                       <Chip
-                        label={pieceJustificative.obligatoire ? 'Oui' : 'Non'}
-                        color={pieceJustificative.obligatoire ? 'error' : 'default'}
+                        label={item.statut_libelle || (item.statut ? 'Actif' : 'Inactif')}
+                        color={item.statut ? 'success' : 'default'}
                         size="small"
                       />
                     </TableCell>
-                    <TableCell>
-                      {pieceJustificative.delivery_date
-                        ? new Date(pieceJustificative.delivery_date).toLocaleDateString('fr-FR')
-                        : '-'}
-                    </TableCell>
-                    <TableCell>
-                      {pieceJustificative.expiration_date
-                        ? new Date(pieceJustificative.expiration_date).toLocaleDateString('fr-FR')
-                        : '-'}
-                    </TableCell>
                     <TableCell align="right">
-                      <IconButton
+                      <Button
                         size="small"
-                        onClick={(e) => handleMenuOpen(e, pieceJustificative.id)}
+                        variant="outlined"
+                        startIcon={<Edit />}
+                        onClick={() => handleEditItem(item)}
+                        sx={{ mr: 1 }}
                       >
-                        <MoreVert />
-                      </IconButton>
+                        Modifier
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        color="error"
+                        startIcon={<Delete />}
+                        onClick={() => handleDeleteItem(item)}
+                      >
+                        Supprimer
+                      </Button>
                     </TableCell>
                   </TableRow>
                 ))
@@ -304,7 +317,7 @@ const PieceJustificativeTable: React.FC<PieceJustificativeTableProps> = ({ refre
 
         <TablePagination
           component="div"
-          count={total}
+          count={filteredItems.length}
           page={page}
           onPageChange={handleChangePage}
           rowsPerPage={rowsPerPage}
@@ -314,53 +327,76 @@ const PieceJustificativeTable: React.FC<PieceJustificativeTableProps> = ({ refre
         />
       </Paper>
 
-      {/* Menu contextuel */}
-      <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={handleMenuClose}>
-        <MenuItem onClick={handleEdit}>
-          <ListItemIcon>
-            <Edit fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Modifier</ListItemText>
-        </MenuItem>
-        {DELETE_PIECE_ENABLED && (
-          <MenuItem onClick={handleDelete}>
-            <ListItemIcon>
-              <Delete fontSize="small" />
-            </ListItemIcon>
-            <ListItemText>Supprimer</ListItemText>
-          </MenuItem>
-        )}
-      </Menu>
-
-      {/* Formulaire */}
-      <PieceJustificativeForm
-        pieceJustificative={selectedPieceJustificative}
-        open={formOpen}
-        onSuccess={handleFormSuccess}
-        onCancel={handleFormCancel}
-      />
+      {/* Formulaire création / modification type_document */}
+      <Dialog open={formOpen} onClose={() => setFormOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>
+          {editingItem ? 'Modifier la pièce justificative' : 'Ajouter une pièce justificative'}
+        </DialogTitle>
+        <DialogContent>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 1 }}>
+            <TextField
+              label="Code"
+              value={formData.code}
+              onChange={(e) => setFormData({ ...formData, code: e.target.value })}
+              fullWidth
+              required
+            />
+            <TextField
+              label="Libellé"
+              value={formData.libelle}
+              onChange={(e) => setFormData({ ...formData, libelle: e.target.value })}
+              fullWidth
+              required
+            />
+            <TextField
+              label="Description"
+              value={formData.description}
+              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+              fullWidth
+              multiline
+              rows={2}
+            />
+            <FormControl fullWidth>
+              <InputLabel>Statut</InputLabel>
+              <Select
+                value={formData.statut ? 'true' : 'false'}
+                label="Statut"
+                onChange={(e) => setFormData({ ...formData, statut: e.target.value === 'true' })}
+              >
+                <MenuItem value="true">Actif</MenuItem>
+                <MenuItem value="false">Inactif</MenuItem>
+              </Select>
+            </FormControl>
+          </Box>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setFormOpen(false)} disabled={saving}>
+            Annuler
+          </Button>
+          <Button onClick={handleFormSave} variant="contained" disabled={saving}>
+            {saving ? 'Enregistrement...' : editingItem ? 'Modifier' : 'Créer'}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {/* Dialogue de confirmation de suppression */}
       <Dialog open={deleteDialogOpen} onClose={() => setDeleteDialogOpen(false)}>
-        <Box>
-          <DialogTitle>Confirmer la suppression</DialogTitle>
-          <DialogContent>
-            <Typography>
-              Êtes-vous sûr de vouloir supprimer la pièce justificative &quot;{pieceJustificativeToDelete?.libelle}&quot; ?
-              Cette action est irréversible.
-            </Typography>
-          </DialogContent>
-          <DialogActions>
-            <Button onClick={() => setDeleteDialogOpen(false)}>Annuler</Button>
-            <Button onClick={confirmDelete} color="error" variant="contained">
-              Supprimer
-            </Button>
-          </DialogActions>
-        </Box>
+        <DialogTitle>Confirmer la suppression</DialogTitle>
+        <DialogContent>
+          <Typography>
+            Êtes-vous sûr de vouloir supprimer la pièce justificative &quot;{itemToDelete?.libelle}&quot; ?
+            Cette action est irréversible.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteDialogOpen(false)}>Annuler</Button>
+          <Button onClick={confirmDelete} color="error" variant="contained">
+            Supprimer
+          </Button>
+        </DialogActions>
       </Dialog>
     </Box>
   );
 };
 
 export default PieceJustificativeTable;
-

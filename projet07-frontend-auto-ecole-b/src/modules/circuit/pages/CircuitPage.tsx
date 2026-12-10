@@ -37,9 +37,13 @@ const CircuitPage: React.FC = () => {
   const [editingCircuit, setEditingCircuit] = useState<Circuit | null>(null)
 
   const [formData, setFormData] = useState<Partial<Circuit>>({
+    code: '',
     libelle: '',
     description: '',
     actif: true,
+    type_circuit: 'PRINCIPAL',
+    sous_circuit_scope: '',
+    parent_circuit_id: '',
     nom_entite: '',
     type_permis: '',
     nationalite: '',
@@ -199,9 +203,13 @@ const CircuitPage: React.FC = () => {
       setSelectedTypeDemandeId(matchingTypeDemande?.id || '')
 
       setFormData({
+        code: circuit.code || '',
         libelle: circuit.libelle,
         description: circuit.description,
         actif: circuit.actif,
+        type_circuit: circuit.type_circuit || 'PRINCIPAL',
+        sous_circuit_scope: circuit.sous_circuit_scope || '',
+        parent_circuit_id: circuit.parent_circuit_id || '',
         nom_entite: circuit.nom_entite,
         type_permis: circuit.type_permis,
         nationalite: circuit.nationalite,
@@ -211,9 +219,13 @@ const CircuitPage: React.FC = () => {
       setSelectedTypeDemandeId('')
 
       setFormData({
+        code: '',
         libelle: '',
         description: '',
         actif: true,
+        type_circuit: 'PRINCIPAL',
+        sous_circuit_scope: '',
+        parent_circuit_id: '',
         nom_entite: '',
         type_permis: '',
         nationalite: '',
@@ -234,9 +246,13 @@ const CircuitPage: React.FC = () => {
     setSelectedTypeDemandeId('')
 
     setFormData({
+      code: '',
       libelle: '',
       description: '',
       actif: true,
+      type_circuit: 'PRINCIPAL',
+      sous_circuit_scope: '',
+      parent_circuit_id: '',
       nom_entite: '',
       type_permis: '',
       nationalite: '',
@@ -286,6 +302,21 @@ const CircuitPage: React.FC = () => {
         libelle: formData.libelle.trim(),
         actif: formData.actif ?? true,
         nom_entite: nomEntite,
+        type_circuit: formData.type_circuit || 'PRINCIPAL',
+      }
+
+      if (formData.code?.trim()) {
+        payload.code = formData.code.trim().toUpperCase()
+      } else {
+        payload.code = null
+      }
+
+      if (payload.type_circuit === 'SOUS_CIRCUIT') {
+        payload.parent_circuit_id = formData.parent_circuit_id || null
+        payload.sous_circuit_scope = formData.sous_circuit_scope?.trim() || null
+      } else {
+        payload.parent_circuit_id = null
+        payload.sous_circuit_scope = null
       }
 
       if (formData.nationalite?.trim()) {
@@ -477,6 +508,109 @@ const CircuitPage: React.FC = () => {
               }}
               margin="normal"
             />
+
+            {/* TYPE DE CIRCUIT & SOUS-CIRCUIT */}
+
+            <FormControl fullWidth margin="normal">
+              <InputLabel id="type-circuit-label">
+                Type de circuit
+              </InputLabel>
+              <Select
+                labelId="type-circuit-label"
+                value={formData.type_circuit ?? 'PRINCIPAL'}
+                label="Type de circuit"
+                onChange={(e) =>
+                  setFormData(prev => ({
+                    ...prev,
+                    type_circuit: e.target.value as string,
+                    ...(e.target.value !== 'SOUS_CIRCUIT'
+                      ? { parent_circuit_id: '', sous_circuit_scope: '' }
+                      : {}),
+                  }))
+                }
+              >
+                <MenuItem value="PRINCIPAL">Circuit principal</MenuItem>
+                <MenuItem value="SOUS_CIRCUIT">Sous-circuit</MenuItem>
+              </Select>
+            </FormControl>
+
+            <TextField
+              fullWidth
+              label="Code du circuit / tarif Référentiel"
+              placeholder="Ex: SC_MAJ, SC_REN ou MISE_A_JOUR"
+              helperText="Utilisé pour associer le tarif dans Référentiels (type_ref = tarif_sous_circuit)"
+              value={formData.code ?? ''}
+              onChange={(e) =>
+                setFormData(prev => ({
+                  ...prev,
+                  code: e.target.value.toUpperCase(),
+                }))
+              }
+              margin="normal"
+            />
+
+            {formData.type_circuit === 'SOUS_CIRCUIT' && (
+              <>
+                <FormControl fullWidth margin="normal">
+                  <InputLabel id="parent-circuit-label">
+                    Circuit principal rattaché
+                  </InputLabel>
+                  <Select
+                    labelId="parent-circuit-label"
+                    value={formData.parent_circuit_id ?? ''}
+                    label="Circuit principal rattaché"
+                    onChange={(e) => {
+                      const parentId = e.target.value as string
+                      const parent = circuits.find(c => c.id === parentId)
+                      setFormData(prev => ({
+                        ...prev,
+                        parent_circuit_id: parentId,
+                        nom_entite: parent?.nom_entite || prev.nom_entite,
+                      }))
+                      if (parent) {
+                        const matchedTd = typeDemandes.find(
+                          td => td.name.toUpperCase().replace(/\s+/g, '') === parent.nom_entite?.toUpperCase().replace(/\s+/g, '')
+                        )
+                        if (matchedTd) {
+                          setSelectedTypeDemandeId(matchedTd.id)
+                        }
+                      }
+                    }}
+                  >
+                    <MenuItem value="">Tous les circuits principaux</MenuItem>
+                    {circuits
+                      .filter(c => c.id !== editingCircuit?.id && (c.type_circuit ?? 'PRINCIPAL') === 'PRINCIPAL')
+                      .map((c) => (
+                        <MenuItem key={c.id} value={c.id}>
+                          {c.libelle} ({c.nom_entite})
+                        </MenuItem>
+                      ))}
+                  </Select>
+                </FormControl>
+
+                <FormControl fullWidth margin="normal">
+                  <InputLabel id="scope-label">
+                    Scope métier / Vue dédiée
+                  </InputLabel>
+                  <Select
+                    labelId="scope-label"
+                    value={formData.sous_circuit_scope ?? ''}
+                    label="Scope métier / Vue dédiée"
+                    onChange={(e) =>
+                      setFormData(prev => ({
+                        ...prev,
+                        sous_circuit_scope: e.target.value as string,
+                      }))
+                    }
+                  >
+                    <MenuItem value="">Standard / Générique</MenuItem>
+                    <MenuItem value="MISE_A_JOUR">MISE_A_JOUR (Mise à jour identité + pièces)</MenuItem>
+                    <MenuItem value="RENOUVELLEMENT">RENOUVELLEMENT (Calcul âge &amp; catégories C/D)</MenuItem>
+                    <MenuItem value="DUPLICATA">DUPLICATA (Deuxième permis / Déclaration de perte)</MenuItem>
+                  </Select>
+                </FormControl>
+              </>
+            )}
 
             {/* ENTITÉ */}
 

@@ -15,9 +15,16 @@ class DossierResource extends JsonResource
             'auto_ecole_id' => $this->auto_ecole_id,
             'formation_id' => $this->formation_id,
             'type_demande_id' => $this->type_demande_id,
+            'circuit_id' => $this->circuit_id,
+            'etape_courante_id' => $this->etape_courante_id,
             'statut' => $this->statut,
-            'date_creation' => $this->date_creation?->format('Y-m-d'),
-            'date_modification' => $this->date_modification?->format('Y-m-d'),
+            'workflow_context' => $this->workflow_context,
+            'date_creation' => $this->date_creation instanceof \DateTimeInterface
+                ? $this->date_creation->format('Y-m-d')
+                : ($this->date_creation ? \Carbon\Carbon::parse($this->date_creation)->format('Y-m-d') : null),
+            'date_modification' => $this->date_modification instanceof \DateTimeInterface
+                ? $this->date_modification->format('Y-m-d')
+                : ($this->date_modification ? \Carbon\Carbon::parse($this->date_modification)->format('Y-m-d') : null),
             'commentaires' => $this->commentaires,
             //'referenciel_id' => $this->referenciel_id,
             'expired' => $this->expired ?? false,
@@ -40,6 +47,26 @@ class DossierResource extends JsonResource
             'auto_ecole' => new AutoEcoleResource($this->whenLoaded('autoEcole')),
             'formation' => new FormationAutoEcoleResource($this->whenLoaded('formation')),
             'type_demande' => new TypeDemandeResource($this->whenLoaded('typeDemande')),
+            'circuit' => $this->whenLoaded('circuit', function () {
+                if (!$this->circuit) {
+                    return null;
+                }
+                return [
+                    'id' => $this->circuit->id,
+                    'code' => $this->circuit->code,
+                    'libelle' => $this->circuit->libelle,
+                    'nom_entite' => $this->circuit->nom_entite,
+                    'type_circuit' => $this->circuit->type_circuit ?? 'PRINCIPAL',
+                    'sous_circuit_scope' => $this->circuit->sous_circuit_scope,
+                    'actif' => (bool) $this->circuit->actif,
+                    'type_permis' => $this->circuit->type_permis,
+                    'nationalite' => $this->circuit->nationalite,
+                    'etapes' => $this->circuit->relationLoaded('etapes')
+                        ? EtapeResource::collection($this->circuit->etapes)
+                        : [],
+                ];
+            }),
+            'etape_courante' => new EtapeResource($this->whenLoaded('etapeCourante')),
             'documents' => DocumentResource::collection($this->whenLoaded('documents')),
             'programme_sessions' => ProgrammeSessionResource::collection($this->whenLoaded('programmeSessions')),
             'referentiel' => new ReferentielResource($this->whenLoaded('referentiel')),

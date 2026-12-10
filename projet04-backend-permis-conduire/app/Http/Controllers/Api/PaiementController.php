@@ -87,6 +87,7 @@ class PaiementController extends Controller
     public function store(StorePaiementRequest $request): JsonResponse
     {
         $data = $request->validated();
+        $data['statut'] = $data['statut'] ?? Paiement::STATUT_PAYER;
 
         $paiement = Paiement::create($data);
 

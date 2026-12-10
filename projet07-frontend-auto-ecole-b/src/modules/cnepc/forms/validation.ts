@@ -1,6 +1,6 @@
 import React from 'react';
 import { PersonneData, CandidatData, NumeroPermisParts, PermisData } from './types';
-import { buildNumeroPermis, buildNumeroOriginePermis, validateNumeroPermisFormat, extractCategorieFromNumeroPermis } from './utils';
+import { buildNumeroPermis, buildNumeroOriginePermis, validateNumeroPermisFormat, extractCategorieFromNumeroPermis, isFicheEnregistrementNumeroFormat, containsPermisLetterX } from './utils';
 
 export interface ValidationContext {
   setError: (error: string | null) => void;
@@ -29,7 +29,7 @@ export const validateStep0 = (context: Pick<ValidationContext, 'typeDemandeId' |
   return true;
 };
 
-export const validateStepNumeroPermis = (context: Pick<ValidationContext, 'setError' | 'isFicheEnregistre' | 'numeroPermisParts' | 'setNumeroPermis' | 'permisFormat'>): boolean => {
+export const validateStepNumeroPermis = (context: Pick<ValidationContext, 'setError' | 'isFicheEnregistre' | 'numeroPermisParts' | 'setNumeroPermis' | 'permisFormat'> & { isDuplicata?: boolean }): boolean => {
   const format = context.permisFormat || 'standard';
   
   // Pour le format PERM, vérifier seulement que le numéro n'est pas vide
@@ -40,7 +40,15 @@ export const validateStepNumeroPermis = (context: Pick<ValidationContext, 'setEr
       return false;
     }
     const numPermisComplet = buildNumeroPermis(context.numeroPermisParts, format);
-    if (!validateNumeroPermisFormat(numPermisComplet)) {
+    if (context.isFicheEnregistre && !isFicheEnregistrementNumeroFormat(numPermisComplet)) {
+      context.setError('Format fiche d’enregistrement requis : 5 chiffres + X + 5 chiffres (ex: 19991X00004).');
+      return false;
+    }
+    if (!context.isFicheEnregistre && context.isDuplicata && containsPermisLetterX(numPermisComplet)) {
+      context.setError('Un numéro contenant la lettre X est interdit pour un DUPLICATA (Permis rose).');
+      return false;
+    }
+  if (!validateNumeroPermisFormat(numPermisComplet)) {
       context.setError('Format du numéro de permis invalide. Le numéro doit commencer par PERM suivi de lettres et chiffres (ex: PERM-12345678, PERM12345678)');
       return false;
     }
@@ -57,6 +65,14 @@ export const validateStepNumeroPermis = (context: Pick<ValidationContext, 'setEr
     return false;
   }
 
+  if (context.isFicheEnregistre && !isFicheEnregistrementNumeroFormat(numPermisComplet)) {
+    context.setError('Format fiche d’enregistrement requis : 5 chiffres + X + 5 chiffres (ex: 19991X00004).');
+    return false;
+  }
+  if (!context.isFicheEnregistre && context.isDuplicata && containsPermisLetterX(numPermisComplet)) {
+    context.setError('Un numéro contenant la lettre X est interdit pour un DUPLICATA (Permis rose).');
+    return false;
+  }
   if (!validateNumeroPermisFormat(numPermisComplet)) {
     context.setError('Format du numéro de permis invalide. Format attendu: AAAA-P-C-NNNN (ex: 2024-1-A-1234) - Minimum 4 chiffres pour le numéro');
     return false;
@@ -239,19 +255,19 @@ export const NIP_REGEX_FORMAT_B = /^\d{2}-\d{4}-\d{8}$/;
 
 export const NIP_REGEX = /^(\d[A-Z]-\d{4}-\d{8}|\d{2}-\d{4}-\d{8})$/;
 
-export const validateCandidat = (context: Pick<ValidationContext, 'candidatData' | 'setError'>): boolean => {
+export const validateCandidat = (context: Pick<ValidationContext, 'candidatData' | 'setError'> & { relaxHistoricalFields?: boolean }): boolean => {
   const champsManquants: string[] = [];
   
-  if (!context.candidatData.date_naissance || context.candidatData.date_naissance.trim() === '') {
+  if (!context.relaxHistoricalFields && (!context.candidatData.date_naissance || context.candidatData.date_naissance.trim() === '')) {
     champsManquants.push('Date de naissance');
   }
-  if (!context.candidatData.lieu_naissance || context.candidatData.lieu_naissance.trim() === '') {
+  if (!context.relaxHistoricalFields && (!context.candidatData.lieu_naissance || context.candidatData.lieu_naissance.trim() === '')) {
     champsManquants.push('Lieu de naissance');
   }
   if (!context.candidatData.numero_piece || context.candidatData.numero_piece.trim() === '') {
     champsManquants.push('Numéro de pièce');
   }
-  if (!context.candidatData.nationalite || context.candidatData.nationalite.trim() === '') {
+  if (!context.relaxHistoricalFields && (!context.candidatData.nationalite || context.candidatData.nationalite.trim() === '')) {
     champsManquants.push('Nationalité');
   }
   

@@ -53,8 +53,9 @@ class MinioService
         $safeDossier = preg_replace('/[^A-Za-z0-9_-]/', '_', (string) $dossier);
         $safeNomUsage = preg_replace('/[^A-Za-z0-9_-]/', '_', (string) $nomUsage);
         $extension = $file->getClientOriginalExtension() ?: 'bin';
+        $uniqueSuffix = substr((string) \Illuminate\Support\Str::uuid(), 0, 8);
 
-        $filename = "{$uuid}_{$safeNomUsage}.{$extension}";
+        $filename = "{$uuid}_{$safeNomUsage}_{$uniqueSuffix}.{$extension}";
         $folderPath = "{$year}/{$month}/{$safeDossier}";
 
         try {

@@ -48,6 +48,8 @@ import {
 import { Dossier, MesDossiersResponse, AutoEcole, Formation, autoEcoleService, typeDemandeService } from '../services';
 import { TypeDemande } from '../types/type-demande';
 import { CandidatForm, DossierForm } from '../forms';
+import { useUserRole } from '../../reception/hooks/useUserRole';
+import { isAdminRole } from '../../reception/utils/roleHelpers';
 
 interface CandidatsTableProps {
   autoEcoleId?: string;
@@ -59,6 +61,8 @@ const CandidatsTable: React.FC<CandidatsTableProps> = ({
   refreshTrigger,
 }) => {
   const navigate = useNavigate();
+  const userRole = useUserRole();
+  const isAdmin = isAdminRole(userRole);
   const [dossiers, setDossiers] = useState<Dossier[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -340,6 +344,10 @@ const CandidatsTable: React.FC<CandidatsTableProps> = ({
   };
 
   const handleEditDossier = () => {
+    if (!isAdmin) {
+      handleMenuClose();
+      return;
+    }
     const dossier = dossiers.find(d => d.id === selectedRowId);
     if (dossier) {
       setSelectedDossier(dossier);
@@ -868,7 +876,11 @@ const CandidatsTable: React.FC<CandidatsTableProps> = ({
           </ListItemIcon>
           <ListItemText>Modifier candidat</ListItemText>
         </MenuItem>
-        <MenuItem onClick={handleEditDossier}>
+        <MenuItem
+          onClick={handleEditDossier}
+          disabled={!isAdmin}
+          title={!isAdmin ? 'Réservé aux administrateurs' : undefined}
+        >
           <ListItemIcon>
             <Assignment fontSize="small" />
           </ListItemIcon>

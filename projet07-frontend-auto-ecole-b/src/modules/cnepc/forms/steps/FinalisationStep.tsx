@@ -41,12 +41,10 @@ interface FinalisationStepProps {
   autoEcoleId?: string;
   onAutoEcoleChange?: (autoEcoleId: string) => void;
   onFormationChange?: (formationId: string) => void;
-}
-
-interface FormationSession {
-  id?: string;
-  libelle?: string;
-  code?: string;
+  isManagedDuplicataCircuit?: boolean;
+  availableCategories?: Array<{ code: string; libelle: string; referenciel_id?: string | null }>;
+  derniereCategorie?: string;
+  onDerniereCategorieChange?: (categorie: string) => void;
 }
 
 function formationTypePermisId(f: Formation): string {
@@ -54,19 +52,6 @@ function formationTypePermisId(f: Formation): string {
     f.type_permis_id ||
     (f.type_permis as { id?: string } | undefined)?.id ||
     (f.typePermis as { id?: string } | undefined)?.id ||
-    ''
-  );
-}
-
-function formationSessionId(f: Formation): string {
-  const session = (f as Formation & {
-    session?: FormationSession;
-    session_id?: string;
-  }).session;
-
-  return (
-    (f as Formation & { session_id?: string }).session_id ||
-    session?.id ||
     ''
   );
 }
@@ -85,19 +70,10 @@ function getTypePermisLabel(f: Formation): string {
   return f.nom?.trim() || f.description?.trim() || 'Type de permis';
 }
 
-function getSessionLabel(f: Formation): string {
-  const session = (f as Formation & {
-    session?: FormationSession;
-  }).session;
-
-  if (session?.libelle?.trim()) return session.libelle;
-  if (session?.code?.trim()) return session.code;
-
-  return 'Session sans libellé';
-}
-
 function getFormationLabel(f: Formation): string {
-  return getTypePermisLabel(f);
+  const base = getTypePermisLabel(f);
+  const price = getFormationPrice(f);
+  return price ? `${base} — ${price}` : base;
 }
 
 function getFormationPrice(f: Formation): string | null {
@@ -139,14 +115,14 @@ export const FinalisationStep: React.FC<FinalisationStepProps> = ({
   autoEcoleId = '',
   onAutoEcoleChange,
   onFormationChange,
+  isManagedDuplicataCircuit = false,
+  availableCategories = [],
+  derniereCategorie = '',
+  onDerniereCategorieChange,
 }) => {
   const [readinessErrors, setReadinessErrors] = useState<string[]>([]);
   const [formationsList, setFormationsList] = useState<Formation[]>([]);
   const [loadingFormations, setLoadingFormations] = useState(false);
-
-  // Sélection indépendante du permis et de la session
-  const [selectedTypePermisId, setSelectedTypePermisId] = useState('');
-  const [selectedSessionId, setSelectedSessionId] = useState('');
 
   const {
     autoEcole: cnepcAutoEcole,
@@ -167,6 +143,7 @@ export const FinalisationStep: React.FC<FinalisationStepProps> = ({
   useEffect(() => {
     if (!showCnepcTraining) {
       setFormationsList([]);
+      setLoadingFormations(false);
       return;
     }
 
@@ -179,11 +156,13 @@ export const FinalisationStep: React.FC<FinalisationStepProps> = ({
       cnepcFormations.length > 0
     ) {
       setFormationsList(cnepcFormations);
+      setLoadingFormations(false);
       return;
     }
 
     if (!autoEcoleId) {
       setFormationsList(cnepcFormations);
+      setLoadingFormations(false);
       return;
     }
 
@@ -214,6 +193,7 @@ export const FinalisationStep: React.FC<FinalisationStepProps> = ({
 
     return () => {
       cancelled = true;
+      setLoadingFormations(false);
     };
   }, [
     showCnepcTraining,
@@ -241,50 +221,27 @@ export const FinalisationStep: React.FC<FinalisationStepProps> = ({
     onAutoEcoleChange,
   ]);
 
-  // Types de permis uniques
-  const uniquePermis = Array.from(
+  // Liste dédupliquée des formations par type de permis (sans sélection de session)
+  const uniqueFormations = Array.from(
     new Map(
       formationsList
-        .filter((f) => formationTypePermisId(f))
-        .map((f) => [formationTypePermisId(f), f])
+        .filter((f) => f.id)
+        .map((f) => [formationTypePermisId(f) || f.id, f])
     ).values()
   );
 
-  // Sessions disponibles pour le permis sélectionné
-  const formationsForSelectedPermis = formationsList.filter(
-    (f) => formationTypePermisId(f) === selectedTypePermisId
-  );
-
-  const uniqueSessions = Array.from(
-    new Map(
-      formationsForSelectedPermis
-        .filter((f) => formationSessionId(f))
-        .map((f) => [formationSessionId(f), f])
-    ).values()
-  );
-
-  // Formation correspondant exactement au permis et à la session
-  const selectedFormation = formationsList.find(
-    (f) =>
-      formationTypePermisId(f) === selectedTypePermisId &&
-      formationSessionId(f) === selectedSessionId
-  );
-
-  // Synchronisation si une formation existe déjà dans le dossier
+  // Synchronisation sur le référentiel choisi par la dernière catégorie
   useEffect(() => {
-    if (!formationData.formation_id || formationsList.length === 0) return;
-
-    const existing = formationsList.find(
-      (f) => f.id === formationData.formation_id
-    );
-
-    if (existing) {
-      setSelectedTypePermisId(formationTypePermisId(existing));
-      setSelectedSessionId(formationSessionId(existing));
+    if (!isManagedDuplicataCircuit || !showCnepcTraining || !formationData.referenciel_id || formationsList.length === 0) return;
+    const match = formationsList.find((f) => formationTypePermisId(f) === formationData.referenciel_id);
+    if (!match) return;
+    if (formationData.formation_id !== match.id) {
+      onFormationChange?.(match.id);
+      patchFormationData({ ...formationData, formation_id: match.id });
     }
-  }, [formationData.formation_id, formationsList]);
+  }, [isManagedDuplicataCircuit, showCnepcTraining, formationData.referenciel_id, formationsList]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Sélection de la formation réelle
+  // Sélection de la formation réelle (sans session)
   const handleFormationPick = useCallback(
     (formationId: string) => {
       onFormationChange?.(formationId);
@@ -306,50 +263,9 @@ export const FinalisationStep: React.FC<FinalisationStepProps> = ({
     ]
   );
 
-  // Changement d'auto-école
   const handleAutoEcoleChange = (id: string) => {
-    setSelectedTypePermisId('');
-    setSelectedSessionId('');
-
     handleFormationPick('');
-
     onAutoEcoleChange?.(id);
-  };
-
-  // Changement de type de permis
-  const handleTypePermisChange = (typePermisId: string) => {
-    setSelectedTypePermisId(typePermisId);
-    setSelectedSessionId('');
-
-    // L'ancienne formation ne doit plus être conservée
-    onFormationChange?.('');
-
-    const selected = formationsList.find(
-      (f) => formationTypePermisId(f) === typePermisId
-    );
-
-    patchFormationData({
-      ...formationData,
-      formation_id: '',
-      referenciel_id: typePermisId,
-    });
-  };
-
-  // Changement de session
-  const handleSessionChange = (sessionId: string) => {
-    setSelectedSessionId(sessionId);
-
-    const formation = formationsList.find(
-      (f) =>
-        formationTypePermisId(f) === selectedTypePermisId &&
-        formationSessionId(f) === sessionId
-    );
-
-    if (formation) {
-      handleFormationPick(formation.id);
-    } else {
-      handleFormationPick('');
-    }
   };
 
   const handleSubmitClick = async () => {
@@ -371,10 +287,9 @@ export const FinalisationStep: React.FC<FinalisationStepProps> = ({
     ? 'Type de permis (référentiel) *'
     : 'Type de permis (référentiel)';
 
-  const cnepcSelectDisabled =
-    loading || loadingCnepc || loadingFormations || loadingReferentiels;
-
   const formationsLoading = loadingCnepc || loadingFormations;
+  const formationSelectDisabled =
+    loading || !autoEcoleId || (formationsLoading && uniqueFormations.length === 0);
 
   return (
     <Box>
@@ -408,45 +323,23 @@ export const FinalisationStep: React.FC<FinalisationStepProps> = ({
         </Alert>
       )}
 
+      {/* Auto-école CNEPC + Formation (sans sélection de session) */}
       {showCnepcTraining && (
-        <Box sx={{ mb: 3 }}>
-          <Typography variant="subtitle2" fontWeight={600} gutterBottom>
-            Auto-école &amp; formation (CNEPC)
-          </Typography>
-
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            display="block"
-            sx={{ mb: 2 }}
-          >
-            Sélectionnez le type de permis puis la session de formation.
-            Le montant sera calculé automatiquement.
-          </Typography>
-
-          {cnepcError && (
-            <Alert severity="error" sx={{ mb: 2 }}>
-              {cnepcError}
-            </Alert>
-          )}
-
-          {/* Auto-école */}
-          <FormControl fullWidth required sx={{ mb: 2 }}>
+        <>
+          <FormControl fullWidth required sx={{ mb: 3 }}>
             <InputLabel id="finalisation-auto-ecole-label">
               Auto-école
             </InputLabel>
-
             <Select
               labelId="finalisation-auto-ecole-label"
-              value={autoEcoleId}
-              onChange={(e) => handleAutoEcoleChange(e.target.value)}
+              value={autoEcoleId || ''}
+              onChange={(e) => handleAutoEcoleChange(String(e.target.value))}
               label="Auto-école"
-              disabled={cnepcSelectDisabled || !onAutoEcoleChange}
+              disabled={loading || loadingCnepc || !onAutoEcoleChange}
             >
               <MenuItem value="">
                 <em>Sélectionnez une auto-école</em>
               </MenuItem>
-
               {loadingCnepc ? (
                 <MenuItem disabled>
                   <CircularProgress size={20} sx={{ mr: 1 }} />
@@ -457,56 +350,44 @@ export const FinalisationStep: React.FC<FinalisationStepProps> = ({
                   {cnepcAutoEcole.nom_auto_ecole}
                 </MenuItem>
               ) : (
-                <MenuItem disabled>
-                  Aucune auto-école CNEPC
-                </MenuItem>
+                <MenuItem disabled>Aucune auto-école CNEPC</MenuItem>
               )}
-
-              {autoEcoleId &&
-                cnepcAutoEcole?.id !== autoEcoleId && (
-                  <MenuItem value={autoEcoleId}>
-                    {autoEcoleId}
-                  </MenuItem>
-                )}
+              {autoEcoleId && cnepcAutoEcole?.id !== autoEcoleId && (
+                <MenuItem value={autoEcoleId}>{autoEcoleId}</MenuItem>
+              )}
             </Select>
           </FormControl>
 
-          {/* Type de permis */}
           <FormControl
             fullWidth
             required
-            sx={{ mb: 2 }}
-            disabled={cnepcSelectDisabled || !autoEcoleId}
+            sx={{ mb: 3 }}
+            disabled={formationSelectDisabled}
           >
-            <InputLabel id="finalisation-type-permis-label">
-              Type de permis
+            <InputLabel id="finalisation-formation-label">
+              Formation
             </InputLabel>
-
             <Select
-              labelId="finalisation-type-permis-label"
-              value={selectedTypePermisId}
-              onChange={(e) => handleTypePermisChange(e.target.value)}
-              label="Type de permis"
+              labelId="finalisation-formation-label"
+              value={formationData.formation_id || ''}
+              onChange={(e) => handleFormationPick(String(e.target.value))}
+              label="Formation"
             >
               <MenuItem value="">
-                <em>Sélectionnez un type de permis</em>
+                <em>Sélectionnez une formation</em>
               </MenuItem>
-
               {formationsLoading ? (
                 <MenuItem disabled>
                   <CircularProgress size={20} sx={{ mr: 1 }} />
-                  Chargement…
+                  Chargement des formations…
                 </MenuItem>
-              ) : uniquePermis.length === 0 ? (
+              ) : uniqueFormations.length === 0 ? (
                 <MenuItem disabled>
-                  Aucun type de permis disponible
+                  Aucune formation disponible
                 </MenuItem>
               ) : (
-                uniquePermis.map((f) => (
-                  <MenuItem
-                    key={formationTypePermisId(f)}
-                    value={formationTypePermisId(f)}
-                  >
+                uniqueFormations.map((f) => (
+                  <MenuItem key={f.id} value={f.id}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                       <School fontSize="small" />
                       {getFormationLabel(f)}
@@ -514,210 +395,105 @@ export const FinalisationStep: React.FC<FinalisationStepProps> = ({
                   </MenuItem>
                 ))
               )}
-            </Select>
-          </FormControl>
-
-          {/* Session */}
-          <FormControl
-            fullWidth
-            required
-            sx={{ mb: 2 }}
-            disabled={
-              cnepcSelectDisabled ||
-              !selectedTypePermisId
-            }
-          >
-            <InputLabel id="finalisation-session-label">
-              Session de formation
-            </InputLabel>
-
-            <Select
-              labelId="finalisation-session-label"
-              value={selectedSessionId}
-              onChange={(e) => handleSessionChange(e.target.value)}
-              label="Session de formation"
-            >
-              <MenuItem value="">
-                <em>Sélectionnez une session</em>
-              </MenuItem>
-
-              {uniqueSessions.length === 0 ? (
-                <MenuItem disabled>
-                  Aucune session disponible pour ce permis
-                </MenuItem>
-              ) : (
-                uniqueSessions.map((f) => (
-                  <MenuItem
-                    key={formationSessionId(f)}
-                    value={formationSessionId(f)}
-                  >
-                    {getSessionLabel(f)}
-                  </MenuItem>
-                ))
-              )}
-            </Select>
-          </FormControl>
-
-          {/* Montant automatique */}
-          {selectedFormation && (
-            <Box
-              sx={{
-                mb: 2,
-                p: 2,
-                borderRadius: 2,
-                bgcolor: 'action.hover',
-                border: 1,
-                borderColor: 'divider',
-              }}
-            >
-              <Typography
-                variant="subtitle2"
-                color="text.secondary"
-                gutterBottom
-              >
-                Montant de la formation
-              </Typography>
-
-              <Typography
-                variant="h5"
-                fontWeight={700}
-                color="primary.main"
-              >
-                {getFormationPrice(selectedFormation) || 'Montant non renseigné'}
-              </Typography>
-
-              <Box sx={{ mt: 1, display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                <Chip
-                  label={getTypePermisLabel(selectedFormation)}
-                  size="small"
-                  variant="outlined"
-                />
-
-                <Chip
-                  label={getSessionLabel(selectedFormation)}
-                  size="small"
-                  variant="outlined"
-                />
-              </Box>
-            </Box>
-          )}
-
-          {/* Référentiel du permis */}
-          <FormControl
-            fullWidth
-            required={!!referencielRequired}
-            sx={{ mb: 0 }}
-          >
-            <InputLabel id="finalisation-referentiel-label">
-              {referencielLabel}
-            </InputLabel>
-
-            <Select
-              labelId="finalisation-referentiel-label"
-              value={formationData.referenciel_id}
-              onChange={(e) =>
-                patchFormationData({
-                  ...formationData,
-                  referenciel_id: e.target.value,
-                })
-              }
-              label={referencielLabel}
-              disabled={loadingReferentiels || loading}
-            >
-              <MenuItem value="">
-                <em>
-                  {referencielRequired
-                    ? 'Sélectionnez un type de permis'
-                    : 'Aucun référentiel'}
-                </em>
-              </MenuItem>
-
-              {loadingReferentiels ? (
-                <MenuItem disabled>
-                  <CircularProgress size={20} sx={{ mr: 1 }} />
-                  Chargement des référentiels...
-                </MenuItem>
-              ) : referentiels.length === 0 ? (
-                <MenuItem disabled>
-                  Aucun référentiel disponible
-                </MenuItem>
-              ) : (
-                referentiels.map((referentiel) => (
-                  <MenuItem
-                    key={referentiel.id}
-                    value={referentiel.id}
-                  >
-                    {referentiel.libelle || referentiel.code || referentiel.id}
-                  </MenuItem>
-                ))
-              )}
-
-              {formationData.referenciel_id &&
-                !referentiels.some(
-                  (r) => r.id === formationData.referenciel_id
-                ) && (
-                  <MenuItem value={formationData.referenciel_id}>
-                    {formationData.referenciel_id}
+              {formationData.formation_id &&
+                !uniqueFormations.some((f) => f.id === formationData.formation_id) && (
+                  <MenuItem value={formationData.formation_id}>
+                    {formationData.formation_id}
                   </MenuItem>
                 )}
             </Select>
           </FormControl>
-        </Box>
+        </>
       )}
 
-      {/* Cas sans formation CNEPC */}
-      {!showCnepcTraining && (
-        <FormControl
-          fullWidth
-          sx={{ mb: 3 }}
-          required={!!referencielRequired}
-        >
-          <InputLabel id="finalisation-referentiel-label">
-            {referencielLabel}
+      {/* Étape 5 : Sélection de la dernière catégorie du permis (obligatoire sur DUPLICATA / FICHE) */}
+      {isManagedDuplicataCircuit && (
+        <FormControl fullWidth required sx={{ mb: 3 }}>
+          <InputLabel id="finalisation-derniere-categorie-label">
+            Dernière catégorie du permis (historique h_permis)
           </InputLabel>
-
           <Select
-            labelId="finalisation-referentiel-label"
-            value={formationData.referenciel_id}
-            onChange={(e) =>
-              patchFormationData({
-                ...formationData,
-                referenciel_id: e.target.value,
-              })
-            }
-            label={referencielLabel}
-            disabled={loadingReferentiels || loading}
+            labelId="finalisation-derniere-categorie-label"
+            value={derniereCategorie || ''}
+            onChange={(e) => onDerniereCategorieChange?.(String(e.target.value))}
+            label="Dernière catégorie du permis (historique h_permis)"
+            disabled={loading}
           >
             <MenuItem value="">
-              <em>
-                {referencielRequired
-                  ? 'Sélectionnez un type de permis'
-                  : 'Aucun référentiel'}
-              </em>
+              <em>-- Sélectionnez la dernière catégorie --</em>
             </MenuItem>
-
-            {loadingReferentiels ? (
-              <MenuItem disabled>
-                <CircularProgress size={20} sx={{ mr: 1 }} />
-                Chargement des référentiels...
+            {availableCategories.map((cat) => (
+              <MenuItem key={cat.code} value={cat.code}>
+                {cat.libelle || `Catégorie ${cat.code}`}
               </MenuItem>
-            ) : referentiels.length === 0 ? (
-              <MenuItem disabled>
-                Aucun référentiel disponible
-              </MenuItem>
-            ) : (
-              referentiels.map((referentiel) => (
-                <MenuItem
-                  key={referentiel.id}
-                  value={referentiel.id}
-                >
-                  {referentiel.libelle}
-                </MenuItem>
-              ))
-            )}
+            ))}
           </Select>
+          <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
+            Facteur bloquant serveur : la catégorie choisie doit exister dans h_permis / h_e_permis et détermine le référentiel sans jamais modifier le X.
+          </Typography>
         </FormControl>
       )}
+
+      {/* Référentiel du permis */}
+      <FormControl
+        fullWidth
+        sx={{ mb: 3 }}
+        required={!!referencielRequired}
+      >
+        <InputLabel id="finalisation-referentiel-label">
+          {referencielLabel}
+        </InputLabel>
+
+        <Select
+          labelId="finalisation-referentiel-label"
+          value={formationData.referenciel_id}
+          onChange={(e) =>
+            patchFormationData({
+              ...formationData,
+              referenciel_id: e.target.value,
+            })
+          }
+          label={referencielLabel}
+          disabled={loadingReferentiels || loading || isManagedDuplicataCircuit}
+        >
+          <MenuItem value="">
+            <em>
+              {referencielRequired
+                ? 'Sélectionnez un type de permis'
+                : 'Aucun référentiel'}
+            </em>
+          </MenuItem>
+
+          {loadingReferentiels ? (
+            <MenuItem disabled>
+              <CircularProgress size={20} sx={{ mr: 1 }} />
+              Chargement des référentiels...
+            </MenuItem>
+          ) : referentiels.length === 0 ? (
+            <MenuItem disabled>
+              Aucun référentiel disponible
+            </MenuItem>
+          ) : (
+            referentiels.map((referentiel) => (
+              <MenuItem
+                key={referentiel.id}
+                value={referentiel.id}
+              >
+                {referentiel.libelle || referentiel.code || referentiel.id}
+              </MenuItem>
+            ))
+          )}
+
+          {formationData.referenciel_id &&
+            !referentiels.some(
+              (r) => r.id === formationData.referenciel_id
+            ) && (
+              <MenuItem value={formationData.referenciel_id}>
+                {formationData.referenciel_id}
+              </MenuItem>
+            )}
+        </Select>
+      </FormControl>
 
       {/* Lieu du dossier */}
       {dossierLieuFromAgent && (

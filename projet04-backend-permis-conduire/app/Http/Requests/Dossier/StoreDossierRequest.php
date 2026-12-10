@@ -58,6 +58,10 @@ class StoreDossierRequest extends FormRequest
             'centre_id' => ['prohibited'],
             // Données catégorie au format JSON (objet ou tableau). Optionnel.
             'data_categorie' => ['nullable', 'array'],
+            // Champs de sélection guidée utilisés par DossierCreationService (non stockés directement sur dossiers).
+            'derniere_categorie' => ['nullable', 'string', 'max:20'],
+            'selected_permis_numeros' => ['nullable', 'array'],
+            'selected_permis_numeros.*' => ['string', 'max:50'],
         ];
     }
 

@@ -78,6 +78,11 @@ const CircuitTable: React.FC<CircuitTableProps> = ({
                   <Typography variant="body2" fontWeight="bold">
                     {circuit.libelle}
                   </Typography>
+                  {circuit.type_circuit === 'SOUS_CIRCUIT' && (
+                    <Typography variant="caption" color="primary" display="block">
+                      Sous-circuit{circuit.sous_circuit_scope ? ` · ${circuit.sous_circuit_scope}` : ''}{circuit.code ? ` · ${circuit.code}` : ''}
+                    </Typography>
+                  )}
                 </TableCell>
 
                 <TableCell>

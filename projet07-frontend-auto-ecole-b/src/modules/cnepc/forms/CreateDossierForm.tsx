@@ -35,15 +35,21 @@ import {
   LieuExamenData,
   CreateDossierFormProps 
 } from './types';
+import { verifyPermisCreationServer } from '../../demande/services/demande.service';
+import type { CreationPermisVerificationResponse } from '../../demande/types';
 import { 
   checkIsNouveauPermis,
   checkIsFicheEnregistre,
+  checkIsDuplicata,
   getFieldLabel,
   extractCategorieFromNumeroPermis,
   buildNumeroPermis,
   buildNumeroOriginePermis,
   findPermisByNumero,
   parseNumeroOriginePermisToParts,
+  findReferentielForPermisClasse,
+  isFicheEnregistrementNumeroFormat,
+  containsPermisLetterX,
 } from './utils';
 import {
   validateStep0,
@@ -97,6 +103,8 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
   const [permisListForModal, setPermisListForModal] = useState<PermisFromApi[] | null>(null);
   /** Données data_categorie pour le dossier (permis sélectionnés) */
   const [dataCategorie, setDataCategorie] = useState<DataCategorieItem[]>([]);
+  const [derniereCategorie, setDerniereCategorie] = useState<string>('');
+  const [serverCreationMeta, setServerCreationMeta] = useState<CreationPermisVerificationResponse | null>(null);
   const [lieuExamenData, setLieuExamenData] = useState<LieuExamenData>({ province_id: '', centre_id: '' });
   const {
     lieu: agentLieu,
@@ -233,7 +241,7 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
   // Fonction pour déterminer si on doit afficher l'étape "Permis d'origine"
   const needsPermisOrigine = (): boolean => {
     if (isNouveauPermis) return false;
-    if (isFicheEnregistre) return false; // Pour fiche enregistre, le permis d'origine est déjà saisi à l'étape 2
+    if (isFicheEnregistre || isDuplicataRose) return false;
     
     const categorie = getPermisCategorie();
     return Boolean(categorie && ['C', 'D', 'E'].includes(categorie));
@@ -367,51 +375,83 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
     });
   }, []);
 
-  // Auto-sélectionner le référentiel après chargement des référentiels si une catégorie est déjà définie
-  useEffect(() => {
-    if (referentiels.length > 0 && numeroPermisParts.categorie) {
-      const categorieUpper = numeroPermisParts.categorie.toUpperCase();
-      
-      // Si la catégorie contient plusieurs valeurs (ex: "B, C"), prendre la première
-      const premiereCategorie = categorieUpper.split(',')[0].trim();
-      
-      console.log('🔍 [useEffect] Recherche du référentiel pour la catégorie:', premiereCategorie);
-      console.log('📋 [useEffect] Référentiels disponibles:', referentiels.length, referentiels.map(r => ({ id: r.id, code: r.code, libelle: r.libelle })));
-      console.log('📋 [useEffect] Référentiel actuellement sélectionné:', formationData.referenciel_id);
-      
-      // Rechercher le référentiel qui correspond à la catégorie
-      // Exemples : "C" -> "PERMIS_C", "B" -> "PERMIS_B", "A" -> "PERMIS_A", etc.
-      const referentielTrouve = referentiels.find((ref) => {
-        if (!ref.code) return false;
-        const codeUpper = ref.code.toUpperCase();
-        // Correspondance exacte (ex: "C" === "C")
-        if (codeUpper === premiereCategorie) return true;
-        // Correspondance avec préfixe PERMIS_ (ex: "PERMIS_C" pour catégorie "C")
-        if (codeUpper === `PERMIS_${premiereCategorie}`) return true;
-        // Correspondance avec préfixe PERMIS (ex: "PERMIS_C" contient "C")
-        if (codeUpper.includes(`PERMIS_${premiereCategorie}`) || codeUpper.includes(`PERMIS${premiereCategorie}`)) return true;
-        // Correspondance inverse : le code contient la catégorie (ex: "PERMIS_C" contient "C")
-        if (codeUpper.includes(premiereCategorie)) return true;
-        return false;
-      });
-      
-      if (referentielTrouve) {
-        // Mettre à jour même si un référentiel est déjà sélectionné, pour s'assurer que c'est le bon
-        if (formationData.referenciel_id !== referentielTrouve.id) {
-          console.log('✅ [useEffect] Référentiel automatiquement sélectionné après chargement pour la catégorie:', premiereCategorie, referentielTrouve);
-          setFormationData(prev => ({
-            ...prev,
-            referenciel_id: referentielTrouve.id,
-          }));
-        } else {
-          console.log('ℹ️ [useEffect] Le référentiel correct est déjà sélectionné');
-        }
-      } else {
-        console.log('⚠️ [useEffect] Aucun référentiel trouvé pour la catégorie:', premiereCategorie);
-        console.log('📋 [useEffect] Codes des référentiels disponibles:', referentiels.map(r => r.code));
+  const isDuplicataRose = !isNouveauPermis && checkIsDuplicata(selectedTypeDemande?.name ?? '');
+  const isManagedDuplicataCircuit = !isNouveauPermis && (isFicheEnregistre || isDuplicataRose);
+
+  const availableDerniereCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const options: Array<{ code: string; libelle: string; referenciel_id?: string | null }> = [];
+
+    for (const item of dataCategorie) {
+      const raw = String(item.classe ?? '').trim();
+      for (const token of raw.split(/[,;/]+/)) {
+        const clean = token.trim().toUpperCase();
+        if (!clean || clean === 'X' || seen.has(clean)) continue;
+        seen.add(clean);
+        const refObj = findReferentielForPermisClasse(referentiels, clean);
+        options.push({
+          code: clean,
+          libelle: refObj?.libelle ? `${clean} — ${refObj.libelle}` : `Catégorie ${clean}`,
+          referenciel_id: refObj?.id ?? null,
+        });
       }
     }
-  }, [referentiels, numeroPermisParts.categorie]);
+
+    for (const sc of serverCreationMeta?.categories_disponibles ?? []) {
+      const clean = String(sc.code ?? '').trim().toUpperCase();
+      if (!clean || clean === 'X' || seen.has(clean)) continue;
+      seen.add(clean);
+      const refObj = findReferentielForPermisClasse(referentiels, clean);
+      options.push({
+        code: clean,
+        libelle: sc.libelle || (refObj?.libelle ? `${clean} — ${refObj.libelle}` : `Catégorie ${clean}`),
+        referenciel_id: sc.referenciel_id || refObj?.id || null,
+      });
+    }
+
+    return options;
+  }, [serverCreationMeta?.categories_disponibles, dataCategorie, referentiels]);
+
+  const handleDerniereCategorieChange = useCallback(
+    (catCode: string) => {
+      const clean = String(catCode || '').trim().toUpperCase();
+      setDerniereCategorie(clean);
+      setPermisData((prev) => ({ ...prev, derniere_categorie: clean }));
+      if (!clean) {
+        setFormationData((prev) => ({ ...prev, referenciel_id: '' }));
+        return;
+      }
+      const serverOpt = availableDerniereCategories.find((c) => c.code.toUpperCase() === clean);
+      const refObj = findReferentielForPermisClasse(referentiels, clean);
+      const targetRefId = serverOpt?.referenciel_id || refObj?.id || '';
+      if (targetRefId) {
+        setFormationData((prev) => ({ ...prev, referenciel_id: targetRefId }));
+      }
+    },
+    [availableDerniereCategories, referentiels]
+  );
+
+  // Auto-sélectionner le référentiel depuis la dernière catégorie (ou le code numéro hors X)
+  useEffect(() => {
+    const candidateCat = isManagedDuplicataCircuit
+      ? derniereCategorie.trim().toUpperCase()
+      : (numeroPermisParts.categorie && numeroPermisParts.categorie.toUpperCase() !== 'X'
+          ? numeroPermisParts.categorie.toUpperCase().split(',')[0].trim()
+          : '');
+    if (referentiels.length > 0 && candidateCat && candidateCat !== 'X') {
+      const referentielTrouve = findReferentielForPermisClasse(referentiels, candidateCat) || referentiels.find((ref) => {
+        if (!ref.code) return false;
+        const codeUpper = ref.code.toUpperCase();
+        return codeUpper === candidateCat || codeUpper === `PERMIS_${candidateCat}`;
+      });
+      if (referentielTrouve && formationData.referenciel_id !== referentielTrouve.id) {
+        setFormationData(prev => ({
+          ...prev,
+          referenciel_id: referentielTrouve.id,
+        }));
+      }
+    }
+  }, [referentiels, derniereCategorie, numeroPermisParts.categorie, isManagedDuplicataCircuit]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCnepcAutoEcoleChange = useCallback(
     (id: string) => {
@@ -443,9 +483,22 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
             autoEcoleId,
             onAutoEcoleChange: handleCnepcAutoEcoleChange,
             onFormationChange: handleCnepcFormationChange,
+            isManagedDuplicataCircuit,
+            availableCategories: availableDerniereCategories,
+            derniereCategorie,
+            onDerniereCategorieChange: handleDerniereCategorieChange,
           }
         : {},
-    [isNouveauPermis, autoEcoleId, handleCnepcAutoEcoleChange, handleCnepcFormationChange]
+    [
+      isNouveauPermis,
+      autoEcoleId,
+      handleCnepcAutoEcoleChange,
+      handleCnepcFormationChange,
+      isManagedDuplicataCircuit,
+      availableDerniereCategories,
+      derniereCategorie,
+      handleDerniereCategorieChange,
+    ]
   );
 
   // Pré-remplir les données quand un candidat est sélectionné (uniquement si mode 'existing')
@@ -489,6 +542,10 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
     setVerifyingPermisPrincipal(false);
     setPermisPrincipalVerified(false);
     setVerificationErrorPrincipal(null);
+    setDerniereCategorie('');
+    setServerCreationMeta(null);
+    setDataCategorie([]);
+    setPermisListForModal(null);
     setVerifyingPermisOrigine(false);
     setPermisOrigineVerified(false);
     setVerificationErrorOrigine(null);
@@ -747,7 +804,7 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
       setError(null);
     
     // Valider les données du candidat
-      if (!validateCandidat({ candidatData, setError })) {
+      if (!validateCandidat({ candidatData, setError, relaxHistoricalFields: isManagedDuplicataCircuit })) {
         return;
       }
       
@@ -822,52 +879,57 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
       }
   };
 
-  // Applique les données d’un permis principal (après vérification ou après sélection dans le modal)
+  // Applique les données d’un permis principal (sans jamais remplacer X par B dans numero_permis)
   const applyPermisPrincipalFromApi = async (permisDataFromApi: any, numPermisComplet: string) => {
+    const resolvedNumPermis = String(permisDataFromApi.numero_permis || numPermisComplet || '')
+      .replace(/-/g, '')
+      .trim()
+      .toUpperCase();
+
     setPermisData(prev => ({
       ...prev,
-      numero_permis: numPermisComplet,
-      lieu_de_dobtention_du_permis: permisDataFromApi.lieu_obtention || prev.lieu_de_dobtention_du_permis || '',
-      date_de_dobtention_du_permis: permisDataFromApi.date_obtention ? permisDataFromApi.date_obtention.split('T')[0] : prev.date_de_dobtention_du_permis || '',
-      date_de_delivrance_du_permis: permisDataFromApi.date_validite ? permisDataFromApi.date_validite.split('T')[0] : prev.date_de_delivrance_du_permis || '',
+      numero_permis: resolvedNumPermis,
+      numero_origine_permis: permisDataFromApi.numero_origine_permis
+        ? String(permisDataFromApi.numero_origine_permis).trim()
+        : prev.numero_origine_permis || '',
+      lieu_de_dobtention_du_permis: permisDataFromApi.lieu_obtention ?? '',
+      date_de_dobtention_du_permis: permisDataFromApi.date_obtention ? String(permisDataFromApi.date_obtention).split('T')[0] : '',
+      date_de_delivrance_du_permis: permisDataFromApi.date_validite ? String(permisDataFromApi.date_validite).split('T')[0] : '',
     }));
-    setNumeroPermis(numPermisComplet);
-    if (permisFormat === 'standard' && permisDataFromApi.numero_permis) {
-      const numPermisApi = permisDataFromApi.numero_permis;
-      const parts = numPermisApi.split('-');
-      if (parts.length === 4) {
-        setNumeroPermisParts({ annee: parts[0] || '', province: parts[1] || '', categorie: parts[2] || '', numero: parts[3] || '' });
-      } else if (permisDataFromApi.categorie) {
-        const categorieUpper = permisDataFromApi.categorie.toUpperCase();
-        setNumeroPermisParts(prev => ({ ...prev, categorie: categorieUpper }));
+    setNumeroPermis(resolvedNumPermis);
+
+    if (resolvedNumPermis) {
+      const compactMatch = resolvedNumPermis.match(/^(\d{4})(\d)([A-Z])(\d+)$/);
+      if (permisFormat === 'standard' && compactMatch) {
+        setNumeroPermisParts({
+          annee: compactMatch[1],
+          province: compactMatch[2],
+          categorie: compactMatch[3],
+          numero: compactMatch[4],
+        });
       }
-    } else if (permisDataFromApi.categorie) {
-      setNumeroPermisParts(prev => ({ ...prev, categorie: (permisDataFromApi.categorie || '').toUpperCase() }));
     }
-    if (permisDataFromApi.categorie && referentiels.length > 0) {
+
+    if (!isManagedDuplicataCircuit && permisDataFromApi.categorie && referentiels.length > 0) {
       const premiereCategorie = (permisDataFromApi.categorie || '').toUpperCase().split(',')[0].trim();
-      const referentielTrouve = referentiels.find((ref: any) => ref.code && ref.code.toUpperCase() === premiereCategorie);
+      const referentielTrouve = findReferentielForPermisClasse(referentiels, premiereCategorie);
       if (referentielTrouve) setFormationData(prev => ({ ...prev, referenciel_id: referentielTrouve.id }));
     }
-    if (permisDataFromApi.categorie) {
-      const categories = (permisDataFromApi.categorie || '').toUpperCase().split(',').map((c: string) => c.trim());
-      const needsPermisOrigine = categories.some((cat: string) => ['C', 'D', 'E'].includes(cat));
-      if (needsPermisOrigine && permisDataFromApi.numero_origine_permis) {
-        const numOriginePermis = permisDataFromApi.numero_origine_permis.trim();
-        const { format: formatOrigine, parts: partsOrigine } = parseNumeroOriginePermisToParts(numOriginePermis);
-        setNumeroOriginePermisParts(partsOrigine);
-        setPermisOrigineFormat(formatOrigine);
-        setNumeroBOriginePermisParts(partsOrigine);
-        setPermisBOrigineFormat(formatOrigine);
-        setPermisData(prev => ({ ...prev, numero_origine_permis: numOriginePermis, lieu_de_dobtention_du_permis: permisDataFromApi.lieu_origine || prev.lieu_de_dobtention_du_permis || '' }));
-        setPermisBOrigineData(prev => ({
-          ...prev,
-          numero_origine_permis: numOriginePermis,
-          lieu_de_dobtention_du_permis: permisDataFromApi.lieu_origine || prev.lieu_de_dobtention_du_permis || '',
-          date_de_dobtention_du_permis: permisDataFromApi.date_obtention ? permisDataFromApi.date_obtention.split('T')[0] : prev.date_de_dobtention_du_permis || '',
-          date_de_delivrance_du_permis: permisDataFromApi.date_validite ? permisDataFromApi.date_validite.split('T')[0] : prev.date_de_delivrance_du_permis || '',
-        }));
-      }
+
+    if (permisDataFromApi.numero_origine_permis) {
+      const numOriginePermis = String(permisDataFromApi.numero_origine_permis).trim();
+      const { format: formatOrigine, parts: partsOrigine } = parseNumeroOriginePermisToParts(numOriginePermis);
+      setNumeroOriginePermisParts(partsOrigine);
+      setPermisOrigineFormat(formatOrigine);
+      setNumeroBOriginePermisParts(partsOrigine);
+      setPermisBOrigineFormat(formatOrigine);
+      setPermisBOrigineData(prev => ({
+        ...prev,
+        numero_origine_permis: numOriginePermis,
+        lieu_de_dobtention_du_permis: permisDataFromApi.lieu_origine || permisDataFromApi.lieu_obtention || prev.lieu_de_dobtention_du_permis || '',
+        date_de_dobtention_du_permis: permisDataFromApi.date_obtention ? String(permisDataFromApi.date_obtention).split('T')[0] : prev.date_de_dobtention_du_permis || '',
+        date_de_delivrance_du_permis: permisDataFromApi.date_validite ? String(permisDataFromApi.date_validite).split('T')[0] : prev.date_de_delivrance_du_permis || '',
+      }));
     }
     if (permisDataFromApi.nom && permisDataFromApi.prenom && permisDataFromApi.date_naissance) {
       try {
@@ -922,6 +984,131 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
     setVerificationErrorPrincipal(null);
   };
 
+  // Vérification serveur commune (par numéro ou identité)
+  const runServerCreationPermisCheck = async (criteria: {
+    numero_permis?: string;
+    nom?: string;
+    prenom?: string;
+    date_naissance?: string;
+  }) => {
+    setVerifyingPermisPrincipal(true);
+    setVerificationErrorPrincipal(null);
+    setDerniereCategorie('');
+    setServerCreationMeta(null);
+    setDataCategorie([]);
+    setPermisListForModal(null);
+    setPermisPrincipalVerified(false);
+    setFormationData((prev) => ({ ...prev, referenciel_id: '' }));
+
+    try {
+      const cleanNum = criteria.numero_permis
+        ? criteria.numero_permis.replace(/-/g, '').trim().toUpperCase()
+        : undefined;
+
+      if (typeDemandeId) {
+        const res = await verifyPermisCreationServer({
+          type_demande_id: typeDemandeId,
+          numero_permis: cleanNum,
+          nom: criteria.nom || undefined,
+          prenom: criteria.prenom || undefined,
+          date_naissance: criteria.date_naissance || undefined,
+        });
+
+        let finalMeta: CreationPermisVerificationResponse = res;
+        let rows: any[] = Array.isArray(res.permis) ? [...res.permis] : [];
+
+        const inputFormatBlocked = Boolean(
+          cleanNum &&
+            (((res.operation_type === 'DUPLICATAFICHEENREGISTREMENT' || res.operation_type === 'FICHEENREGISTREMENT') &&
+              !isFicheEnregistrementNumeroFormat(cleanNum)) ||
+              (res.operation_type === 'DUPLICATA' && containsPermisLetterX(cleanNum)))
+        );
+
+        const idNom = String(res.identite?.nom ?? '').trim();
+        const idPrenom = String(res.identite?.prenom ?? '').trim();
+        const idBirth = res.identite?.date_naissance ? String(res.identite.date_naissance).split('T')[0] : '';
+
+        if (cleanNum && !inputFormatBlocked && (idNom || idPrenom || idBirth)) {
+          try {
+            const byIdentity = await verifyPermisCreationServer({
+              type_demande_id: typeDemandeId,
+              nom: idNom || undefined,
+              prenom: idPrenom || undefined,
+              date_naissance: idBirth || undefined,
+            });
+            const mergedMap = new Map<string, any>();
+            for (const r of rows) {
+              const k = String(r.numero_permis ?? '').replace(/-/g, '').toUpperCase();
+              if (k && !mergedMap.has(k)) mergedMap.set(k, r);
+            }
+            for (const r of byIdentity.permis ?? []) {
+              const k = String(r.numero_permis ?? '').replace(/-/g, '').toUpperCase();
+              if (k && !mergedMap.has(k)) mergedMap.set(k, r);
+            }
+            rows = Array.from(mergedMap.values());
+            finalMeta = {
+              ...byIdentity,
+              permis: rows,
+              blocking_reasons: byIdentity.eligible
+                ? []
+                : (byIdentity.blocking_reasons?.length ? byIdentity.blocking_reasons : res.blocking_reasons),
+            };
+          } catch {
+            /* conserver la réponse initiale */
+          }
+        }
+
+        setServerCreationMeta(finalMeta);
+
+        if (!finalMeta.eligible && finalMeta.blocking_reasons?.length) {
+          setVerificationErrorPrincipal(finalMeta.blocking_reasons.join(' — '));
+          setVerifyingPermisPrincipal(false);
+          return;
+        }
+
+        if (rows.length > 1) {
+          setPermisListForModal(rows);
+          setVerifyingPermisPrincipal(false);
+          return;
+        }
+
+        if (rows.length === 1) {
+          const principalRow = rows[0];
+          setDataCategorie([permisToDataCategorieItem(principalRow)]);
+          await applyPermisPrincipalFromApi(principalRow, principalRow.numero_permis || cleanNum || '');
+          return;
+        }
+
+        setVerificationErrorPrincipal("Aucun permis trouvé dans h_permis / h_e_permis / registre.");
+        setVerifyingPermisPrincipal(false);
+        return;
+      }
+
+      const fallbackResp = await gestionDossierService.getChangePermis(cleanNum || '');
+      if (Array.isArray(fallbackResp) && fallbackResp.length > 1) {
+        setPermisListForModal(fallbackResp);
+        setVerifyingPermisPrincipal(false);
+        return;
+      }
+      const single = Array.isArray(fallbackResp)
+        ? (findPermisByNumero(fallbackResp, cleanNum || '') || fallbackResp[0])
+        : fallbackResp;
+      if (!single) {
+        setVerificationErrorPrincipal("Le permis renseigné n'existe pas ou n'est pas authentifié.");
+        setVerifyingPermisPrincipal(false);
+        return;
+      }
+      setDataCategorie([permisToDataCategorieItem(single)]);
+      await applyPermisPrincipalFromApi(single, cleanNum || '');
+    } catch (err: any) {
+      setVerifyingPermisPrincipal(false);
+      setPermisPrincipalVerified(false);
+      setVerificationErrorPrincipal(
+        err?.response?.data?.message || err?.message || 'Erreur lors de la vérification du permis.'
+      );
+    }
+  };
+
   // Fonction pour vérifier le permis principal (Duplicata/Fiche d'enregistrement)
   const handleVerifyPermisPrincipal = async () => {
     const numPermisComplet = buildNumeroPermis(numeroPermisParts, permisFormat);
@@ -929,66 +1116,15 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
       setVerificationErrorPrincipal('Veuillez remplir le numéro de permis');
       return;
     }
-    
-    setVerifyingPermisPrincipal(true);
-    setVerificationErrorPrincipal(null);
-    setPermisPrincipalVerified(false);
-    
-    try {
-      console.log('🔍 Vérification du permis principal:', numPermisComplet);
-      const response = await gestionDossierService.getChangePermis(numPermisComplet);
-      console.log('✅ Permis principal vérifié avec succès:', response);
+    await runServerCreationPermisCheck({ numero_permis: numPermisComplet });
+  };
 
-      // Si l’API renvoie plusieurs permis → ouvrir le modal de sélection (dans NumeroPermisStep)
-      if (Array.isArray(response) && response.length > 1) {
-        setPermisListForModal(response);
-        setVerifyingPermisPrincipal(false);
-        return;
-      }
-
-      // Extraire les données de la réponse : si tableau, prendre l'entrée dont numero_permis correspond au numéro recherché
-      let permisDataFromApi: any = null;
-      if (Array.isArray(response) && response.length > 0) {
-        permisDataFromApi = findPermisByNumero(response, numPermisComplet);
-        if (!permisDataFromApi && response.length === 1) {
-          permisDataFromApi = response[0];
-          console.log('✅ Permis principal trouvé dans la réponse (tableau, un seul élément)');
-        } else if (permisDataFromApi) {
-          console.log('✅ Permis principal trouvé dans la réponse (entrée correspondant au numéro recherché)');
-        }
-      } else if (response && typeof response === 'object' && !Array.isArray(response)) {
-        permisDataFromApi = response;
-        console.log('✅ Permis principal trouvé dans la réponse (objet)');
-      }
-
-      if (!permisDataFromApi) {
-        setVerificationErrorPrincipal('Le permis renseigné n\'existe pas ou n\'est pas authentifié. Veuillez vérifier le numéro de permis.');
-        setPermisPrincipalVerified(false);
-        setVerifyingPermisPrincipal(false);
-        return;
-      }
-
-      setDataCategorie([permisToDataCategorieItem(permisDataFromApi)]);
-
-      await applyPermisPrincipalFromApi(permisDataFromApi, numPermisComplet);
-    } catch (err: any) {
-      console.error('❌ Erreur lors de la vérification du permis principal:', err);
-      setVerifyingPermisPrincipal(false);
-      setPermisPrincipalVerified(false);
-      
-      // Gérer les différents types d'erreurs
-      if (err.response?.status === 404) {
-        setVerificationErrorPrincipal('Le permis renseigné n\'existe pas dans le système. Veuillez vérifier le numéro de permis.');
-      } else if (err.response?.status === 400) {
-        setVerificationErrorPrincipal('Le format du numéro de permis est invalide. Veuillez vérifier le numéro saisi.');
-      } else if (err.response?.data?.message) {
-        setVerificationErrorPrincipal(`Erreur lors de la vérification du permis: ${err.response.data.message}`);
-      } else if (err.message) {
-        setVerificationErrorPrincipal(`Erreur lors de la vérification du permis: ${err.message}`);
-      } else {
-        setVerificationErrorPrincipal('Le permis renseigné n\'existe pas ou n\'est pas authentifié. Veuillez vérifier le numéro de permis.');
-      }
+  const handleVerifyPermisByIdentity = async (nom: string, prenom: string, dateNaissance: string) => {
+    if (!nom.trim() && !prenom.trim() && !dateNaissance.trim()) {
+      setVerificationErrorPrincipal('Veuillez renseigner au moins un critère d’identité.');
+      return;
     }
+    await runServerCreationPermisCheck({ nom, prenom, date_naissance: dateNaissance });
   };
 
   // Fonction pour vérifier le permis d'origine (catégorie C/D/E)
@@ -1419,31 +1555,46 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
       setActiveStep(3);
     } else if (activeStep === 1 && !isNouveauPermis) {
       // Étape numéro de permis (si pas nouveau permis)
-      if (!validateStepNumeroPermis({ setError, isFicheEnregistre, numeroPermisParts, setNumeroPermis, permisFormat })) return;
+      if (!validateStepNumeroPermis({ setError, isFicheEnregistre, isDuplicata: isDuplicataRose, numeroPermisParts, setNumeroPermis, permisFormat })) return;
       
-      // Vérifier que le permis a été vérifié avant de continuer (pour Duplicata et Fiche d'enregistrement uniquement)
-      if ((isFicheEnregistre || selectedTypeDemande?.name === 'DUPLICATA') && !permisPrincipalVerified) {
+      // Vérifier que le permis a été vérifié avant de continuer (pour Duplicata et Fiche d'enregistrement)
+      if (isManagedDuplicataCircuit && !permisPrincipalVerified) {
         setError('Veuillez vérifier le permis avant de continuer. Cliquez sur le bouton "Vérifier le permis".');
         return;
       }
+
+      if (isManagedDuplicataCircuit && serverCreationMeta && !serverCreationMeta.eligible) {
+        setError(serverCreationMeta.blocking_reasons?.join(' — ') || 'Conditions métier non satisfaites.');
+        return;
+      }
       
-      // Copier le numéro de permis dans permisData
-      setPermisData(prev => ({ ...prev, numero_permis: numeroPermis }));
+      // Copier le numéro de permis dans permisData sans altérer X
+      const resolvedStepNum = (permisData.numero_permis || numeroPermis || buildNumeroPermis(numeroPermisParts, permisFormat))
+        .replace(/-/g, '')
+        .trim()
+        .toUpperCase();
+      setNumeroPermis(resolvedStepNum);
+      setPermisData(prev => ({ ...prev, numero_permis: resolvedStepNum }));
       setActiveStep(2);
     } else if (activeStep === 2 && !isNouveauPermis) {
-      // Étape informations du permis (si pas nouveau permis)
-      // Valider seulement les champs du permis (sans permis d'origine car c'est une étape séparée)
-      if (!permisData.lieu_de_dobtention_du_permis || permisData.lieu_de_dobtention_du_permis.trim() === '') {
-        setError('Veuillez remplir le lieu d\'obtention du permis');
+      // Pour DUPLICATAFICHEENREGISTREMENT, numero_origine_permis est impératif (les dates/lieu nuls de h_permis sont tolérés)
+      if (isFicheEnregistre && (!permisData.numero_origine_permis || permisData.numero_origine_permis.trim() === '')) {
+        setError('Le numéro de permis d’origine est obligatoire pour DUPLICATAFICHEENREGISTREMENT.');
         return;
       }
-      if (!permisData.date_de_dobtention_du_permis) {
-        setError('Veuillez remplir la date d\'obtention du permis');
-        return;
-      }
-      if (!permisData.date_de_delivrance_du_permis) {
-        setError('Veuillez remplir la date de délivrance du permis');
-        return;
+      if (!isManagedDuplicataCircuit) {
+        if (!permisData.lieu_de_dobtention_du_permis || permisData.lieu_de_dobtention_du_permis.trim() === '') {
+          setError('Veuillez remplir le lieu d\'obtention du permis');
+          return;
+        }
+        if (!permisData.date_de_dobtention_du_permis) {
+          setError('Veuillez remplir la date d\'obtention du permis');
+          return;
+        }
+        if (!permisData.date_de_delivrance_du_permis) {
+          setError('Veuillez remplir la date de délivrance du permis');
+          return;
+        }
       }
       
       // Si catégorie C/D/E, passer à l'étape permis d'origine, sinon passer directement à PersonneFormStep
@@ -1509,7 +1660,7 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
       console.log('🔍 [VALIDATION] Étape Informations du candidat - activeStep:', activeStep, 'isNouveauPermis:', isNouveauPermis);
       // Réinitialiser l'erreur avant la validation pour éviter qu'une erreur précédente persiste
       setError(null);
-      if (!validateCandidat({ candidatData, setError })) {
+      if (!validateCandidat({ candidatData, setError, relaxHistoricalFields: isManagedDuplicataCircuit })) {
         console.log('❌ [VALIDATION] Échec validation informations candidat');
         console.log('📋 Données candidat:', { 
           date_naissance: candidatData.date_naissance, 
@@ -1703,55 +1854,61 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
 
       // Ajouter les informations du permis si ce n'est pas un nouveau permis
       if (!isNouveauPermis) {
-        // Numéro de permis (NumeroPermisPage) : toujours dans numero_permis pour CNEDDT (numero_driving_license)
-        // Pour le format standard, on enregistre dans le dossier sans tirets (ex: 20191C00012)
-        const rawNumPermis = permisData.numero_permis || numeroPermis || buildNumeroPermis(numeroPermisParts, permisFormat);
-        let numPermis = rawNumPermis ? rawNumPermis.trim() : '';
-
-        if (numPermis && permisFormat === 'standard') {
-          numPermis = numPermis.replace(/-/g, '');
+        if (isManagedDuplicataCircuit && !derniereCategorie.trim()) {
+          setError('Veuillez sélectionner la dernière catégorie du permis à l’étape Finalisation.');
+          setLoading(false);
+          return;
         }
+
+        const rawNumPermis = permisData.numero_permis || numeroPermis || buildNumeroPermis(numeroPermisParts, permisFormat);
+        const numPermis = rawNumPermis ? rawNumPermis.replace(/-/g, '').trim().toUpperCase() : '';
 
         if (numPermis) {
           dossierPayload.numero_permis = numPermis;
         }
-        // Numéro d'origine du permis (PermisBOriginePage pour permis C) : priorité à permisBOrigineData si formation type C
+        if (derniereCategorie.trim()) {
+          dossierPayload.derniere_categorie = derniereCategorie.trim().toUpperCase();
+        }
+        if (Array.isArray(dataCategorie) && dataCategorie.length > 0) {
+          dossierPayload.selected_permis_numeros = dataCategorie
+            .map((d) => String(d.codification_code ?? '').replace(/-/g, '').trim().toUpperCase())
+            .filter(Boolean);
+        }
+
+        // Numéro d'origine du permis
         if (isFormationTypeC() && permisBOrigineData.numero_origine_permis && permisBOrigineData.numero_origine_permis.trim() !== '') {
           dossierPayload.numero_origine_permis = permisBOrigineData.numero_origine_permis.trim();
         } else if (permisData.numero_origine_permis && permisData.numero_origine_permis.trim() !== '') {
           dossierPayload.numero_origine_permis = permisData.numero_origine_permis.trim();
         }
         
-        // Lieu d'obtention du permis
+        // Lieu d'obtention du permis (tolère null)
         if (permisData.lieu_de_dobtention_du_permis && permisData.lieu_de_dobtention_du_permis.trim() !== '') {
           dossierPayload.lieu_de_dobtention_du_permis = permisData.lieu_de_dobtention_du_permis;
         }
         
-        // Date d'obtention du permis
-        if (permisData.date_de_dobtention_du_permis) {
-          // Convertir la date au format ISO si nécessaire
-          const dateObtention = new Date(permisData.date_de_dobtention_du_permis);
-          dossierPayload.date_de_dobtention_du_permis = dateObtention.toISOString();
+        // Date d'obtention du permis (tolère null / invalide)
+        if (permisData.date_de_dobtention_du_permis && !Number.isNaN(new Date(permisData.date_de_dobtention_du_permis).getTime())) {
+          dossierPayload.date_de_dobtention_du_permis = new Date(permisData.date_de_dobtention_du_permis).toISOString();
         }
         
-        // Date de délivrance du permis
-        if (permisData.date_de_delivrance_du_permis) {
-          // Convertir la date au format ISO si nécessaire
-          const dateDelivrance = new Date(permisData.date_de_delivrance_du_permis);
-          dossierPayload.date_de_delivrance_du_permis = dateDelivrance.toISOString();
+        // Date de délivrance / validité (tolère null / invalide)
+        if (permisData.date_de_delivrance_du_permis && !Number.isNaN(new Date(permisData.date_de_delivrance_du_permis).getTime())) {
+          dossierPayload.date_de_delivrance_du_permis = new Date(permisData.date_de_delivrance_du_permis).toISOString();
         }
       }
 
-      // Ajouter auto_ecole_id et formation_id seulement si nouveau permis
+      // Conserver auto_ecole_id et formation_id (sans session)
       if (isNouveauPermis) {
-        if (!selectedAutoEcole || !formationData.formation_id) {
+        const chosenAeId = (selectedAutoEcole?.id || autoEcoleId || '').trim();
+        const chosenFormationId = (formationData.formation_id || '').trim();
+        if (!chosenAeId || !chosenFormationId) {
           setError('Auto-école et formation sont obligatoires pour un nouveau permis');
           setLoading(false);
           return;
         }
-        // Pour un nouveau permis, utiliser l'auto-école et la formation choisies par l'utilisateur
-        dossierPayload.auto_ecole_id = selectedAutoEcole.id;
-        dossierPayload.formation_id = formationData.formation_id;
+        dossierPayload.auto_ecole_id = chosenAeId;
+        dossierPayload.formation_id = chosenFormationId;
         
         // Si la formation est de type C, ajouter les informations du permis B d'origine
         if (isFormationTypeC()) {
@@ -1778,14 +1935,9 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
         
         if (!isNouveauPermis) {
           const aeId = (autoEcoleId || selectedAutoEcole?.id || '').trim();
-          const fId = formationData.formation_id?.trim();
-          if (!aeId || !fId) {
-            setError('Auto-école et formation sont obligatoires : sélectionnez-les à l’étape de finalisation.');
-            setLoading(false);
-            return;
-          }
-          dossierPayload.auto_ecole_id = aeId;
-          dossierPayload.formation_id = fId;
+          const fId = (formationData.formation_id || '').trim();
+          if (aeId) dossierPayload.auto_ecole_id = aeId;
+          if (fId) dossierPayload.formation_id = fId;
         }
       }
       
@@ -2035,6 +2187,7 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
             loading={loading}
             onPersonneDataChange={setPersonneData}
             onRegister={handleRegisterPersonne}
+            readOnlyIdentity={isManagedDuplicataCircuit}
             error={error}
           />
         );
@@ -2126,6 +2279,7 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
             loading={loading}
             onPersonneDataChange={setPersonneData}
             onRegister={handleRegisterPersonne}
+            readOnlyIdentity={isManagedDuplicataCircuit}
             error={error}
           />
         );
@@ -2165,14 +2319,14 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
       // Pour autres types de permis
       // Étape 1 : Numéro de permis
       if (step === 1) {
-        // Afficher la vérification uniquement pour Duplicata et Fiche d'enregistrement.
-        const shouldShowVerification =
-          isFicheEnregistre || selectedTypeDemande?.name === 'DUPLICATA';
+        const shouldShowVerification = isManagedDuplicataCircuit;
 
         return (
           <NumeroPermisStep
             numeroPermisParts={numeroPermisParts}
             isFicheEnregistre={isFicheEnregistre}
+            isManagedDuplicataCircuit={isManagedDuplicataCircuit}
+            readonlyIdentity={isManagedDuplicataCircuit}
             loading={loading}
             format={permisFormat}
             personneData={personneData}
@@ -2205,6 +2359,9 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
             onVerifyPermis={
               shouldShowVerification ? handleVerifyPermisPrincipal : undefined
             }
+            onVerifyPermisByIdentity={
+              shouldShowVerification ? handleVerifyPermisByIdentity : undefined
+            }
             permisListForSelection={
               shouldShowVerification ? permisListForModal : null
             }
@@ -2226,6 +2383,8 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
             permisData={permisData}
             numeroPermis={numeroPermis}
             loading={loading}
+            readOnly={isManagedDuplicataCircuit}
+            isFicheEnregistre={isFicheEnregistre}
             onPermisDataChange={setPermisData}
           />
         );
@@ -2316,6 +2475,7 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
               onPersonneDataChange={setPersonneData}
               onRegister={handleRegisterPersonne}
               error={error}
+              readOnlyIdentity={isManagedDuplicataCircuit}
             />
           );
         }
@@ -2386,6 +2546,7 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
             loading={loading}
             onPersonneDataChange={setPersonneData}
             onRegister={handleRegisterPersonne}
+            readOnlyIdentity={isManagedDuplicataCircuit}
             error={error}
           />
         );
@@ -2421,6 +2582,7 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
             onCandidatDataChange={setCandidatData}
             onCreateCandidat={handleCreateCandidat}
             error={error}
+            readOnlyIdentity={isManagedDuplicataCircuit}
           />
         );
       }
@@ -2455,6 +2617,7 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
               loading={loading}
               onCandidatDataChange={setCandidatData}
               onCreateCandidat={handleCreateCandidat}
+              readOnlyIdentity={isManagedDuplicataCircuit}
               error={error}
             />
           );
@@ -2510,6 +2673,7 @@ const CreateDossierForm: React.FC<CreateDossierFormProps> = ({ onSuccess }) => {
 
   const shouldBlockNextOnNumeroPermisIdentity =
     !isNouveauPermis &&
+    !isManagedDuplicataCircuit &&
     activeStep === 1 &&
     permisPrincipalVerified &&
     candidatNonTrouvePrincipal &&

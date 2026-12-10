@@ -55,6 +55,7 @@ export const AutoEcoleFormationStep: React.FC<AutoEcoleFormationStepProps> = ({
         </Select>
       </FormControl>
 
+      {/* Champ Formation */}
       <FormControl fullWidth required sx={{ mb: 3 }}>
         <InputLabel>Formation</InputLabel>
         <Select
@@ -80,15 +81,15 @@ export const AutoEcoleFormationStep: React.FC<AutoEcoleFormationStepProps> = ({
             formations.map((formation) => {
               let typePermisLabel = 'N/A';
               if (formation.typePermis) {
-                typePermisLabel = ('libelle' in formation.typePermis) 
-                  ? formation.typePermis.libelle 
+                typePermisLabel = ('libelle' in formation.typePermis)
+                  ? formation.typePermis.libelle
                   : ('nom' in formation.typePermis ? formation.typePermis.nom : 'N/A');
               } else if (formation.type_permis) {
-                typePermisLabel = ('libelle' in formation.type_permis) 
-                  ? formation.type_permis.libelle 
+                typePermisLabel = ('libelle' in formation.type_permis)
+                  ? formation.type_permis.libelle
                   : ('nom' in formation.type_permis ? formation.type_permis.nom : 'N/A');
               }
-              
+
               return (
                 <MenuItem key={formation.id} value={formation.id}>
                   <Box sx={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
@@ -99,14 +100,14 @@ export const AutoEcoleFormationStep: React.FC<AutoEcoleFormationStepProps> = ({
                       </Typography>
                     </Box>
                     <Box sx={{ display: 'flex', gap: 1, mt: 0.5, flexWrap: 'wrap' }}>
-                      <Chip 
-                        label={typePermisLabel} 
-                        size="small" 
+                      <Chip
+                        label={typePermisLabel}
+                        size="small"
                         variant="outlined"
                       />
-                      <Chip 
-                        label={formation.montant_formate || `${formation.montant} FCFA`} 
-                        size="small" 
+                      <Chip
+                        label={formation.montant_formate || `${formation.montant} FCFA`}
+                        size="small"
                         color="primary"
                         variant="outlined"
                       />

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\FlushesCacheTags;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -10,17 +11,36 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Transition extends Model
 {
-    use HasFactory, HasUuids;
+    use FlushesCacheTags, HasFactory, HasUuids;
+
+    /**
+     * @return list<string>
+     */
+    protected static function cacheTagsToFlush(): array
+    {
+        return ['transitions', 'circuits', 'etapes'];
+    }
+
+    public const TYPE_STANDARD = 'STANDARD';
+    public const TYPE_RETOUR = 'RETOUR';
+    public const TYPE_SEND_CNEDDT = 'SEND_CNEDDT';
+    public const TYPE_BRANCH_SUB_CIRCUIT = 'BRANCH_SUB_CIRCUIT';
+    public const TYPE_RETURN_PARENT = 'RETURN_PARENT';
 
     protected $table = 'transitions';
     protected $fillable = [
         'code',
-        'libelle',   // JSON
+        'libelle',
+        'type',
+        'condition',
+        'actions',
         'source_etape_id',
         'cible_etape_id',
         'circuit_id',
     ];
     protected $casts = [
+        'condition' => 'array',
+        'actions' => 'array',
     ];
 
     // Relations

@@ -23,6 +23,7 @@ class StoreDocumentRequest extends FormRequest
             'commentaires' => ['nullable', 'string'],
             'fichier' => ['required', 'file', 'max:5120'],
             'piece_justification_id' => ['nullable', 'string'],
+            'type_document_id' => ['nullable', 'uuid'],
 
         ];
     }

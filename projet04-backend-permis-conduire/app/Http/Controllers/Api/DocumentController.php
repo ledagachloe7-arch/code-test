@@ -19,6 +19,7 @@ use App\Services\MinioService;
 use App\Http\Helpers\AuthHelper;
 use App\Http\Helpers\CentreScopeHelper;
 use App\Models\Candidat;
+use App\Models\PieceJustificative;
 use App\Models\Referentiel;
 use App\Models\TypeDemande;
 use Dedoc\Scramble\Attributes\Endpoint;
@@ -171,6 +172,12 @@ class DocumentController extends Controller
                     'error' => config('app.debug') ? ($nodeId['error'] ?? null) : null,
                 ], 500);
             } else {
+                $pieceJustificationId = $request->input('piece_justification_id');
+                $typeDocumentId = $request->input('type_document_id');
+                if (empty($typeDocumentId) && ! empty($pieceJustificationId)) {
+                    $typeDocumentId = PieceJustificative::find($pieceJustificationId)?->type_document_id;
+                }
+
                 $document = Document::create([
                     'nom_fichier' => $file->getClientOriginalName(),
                     'chemin_fichier' => $nodeId['path'],
@@ -180,7 +187,8 @@ class DocumentController extends Controller
                     'commentaires' => $request->input('commentaires'),
                     'documentable_id' => $request->input('documentable_id'),
                     'documentable_type' => $documentableType,
-                    'piece_justification_id' => $request->input('piece_justification_id'),
+                    'piece_justification_id' => $pieceJustificationId,
+                    'type_document_id' => $typeDocumentId,
                     'node_id_alfresco' => $nodeId['path'],
                 ]);
                
@@ -189,7 +197,7 @@ class DocumentController extends Controller
                 return response()->json([
                     'success' => true,
                     'message' => 'Document enregistré avec succès.',
-                    'data' => new DocumentResource($document->load(['documentable']))
+                    'data' => new DocumentResource($document->load(['documentable', 'typeDocument', 'pieceJustificatif']))
                 ], 201);
             }
 

@@ -489,8 +489,17 @@ export const useReceptionCandidatDetails = (
       if (dossierDataToUse?.circuit) {
         circuitData = normalizeCircuitFromApi(dossierDataToUse.circuit) || dossierDataToUse.circuit;
       }
+      // Méthode 1b: Utiliser circuit_id si fourni par l'API dossier
+      else if (dossierDataToUse?.circuit_id) {
+        try {
+          const allCircuits = await circuitSuiviService.getCircuits();
+          circuitData = allCircuits.find((c) => c.id === dossierDataToUse.circuit_id) || null;
+        } catch {
+          // fallback ci-dessous
+        }
+      }
       // Méthode 2: Utiliser type_demande_id si disponible
-      else if (dossierDataToUse?.type_demande_id) {
+      if (!circuitData && dossierDataToUse?.type_demande_id) {
         const typeDemande = await typeDemandeService.getTypeDemandeById(dossierDataToUse.type_demande_id);
         
         if (typeDemande?.name) {

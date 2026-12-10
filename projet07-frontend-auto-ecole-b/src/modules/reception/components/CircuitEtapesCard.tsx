@@ -377,11 +377,13 @@ const CircuitEtapesCard: React.FC<CircuitEtapesCardProps> = ({
     handleSendToCNEDDT
   } = useCNEDDTTransfer(dossierId, circuit, onSendToCNEDDT, dossierStatutProp);
 
-  // À la dernière étape : finaliser l'étape puis lancer le transfert CNEDDT (un seul bouton "Finaliser et envoyer à la CNEDDT")
+  // À la dernière étape : finaliser l'étape et envoyer à la CNEDDT atomiquement côté serveur
   const handleCompleteLastEtapeAndTransfer = React.useCallback(async (etape: EtapeCircuit) => {
     await handleCompleteLastEtape(etape);
-    await handleSendToCNEDDT();
-  }, [handleCompleteLastEtape, handleSendToCNEDDT]);
+    if (onSendToCNEDDT) {
+      onSendToCNEDDT();
+    }
+  }, [handleCompleteLastEtape, onSendToCNEDDT]);
 
   // État pour le dialogue de validation
   const [validationDialog, setValidationDialog] = useState<ValidationDialogState>({

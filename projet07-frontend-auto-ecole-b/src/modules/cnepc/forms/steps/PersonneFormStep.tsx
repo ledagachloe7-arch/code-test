@@ -15,6 +15,7 @@ interface PersonneFormStepProps {
   onRegister: () => Promise<void>;
   onBack?: () => void;
   error?: string | null;
+  readOnlyIdentity?: boolean;
 }
 
 export const PersonneFormStep: React.FC<PersonneFormStepProps> = ({
@@ -24,6 +25,7 @@ export const PersonneFormStep: React.FC<PersonneFormStepProps> = ({
   onRegister,
   onBack,
   error,
+  readOnlyIdentity = false,
 }) => {
   useEffect(() => {
     if (!personneData.password) {
@@ -44,7 +46,9 @@ export const PersonneFormStep: React.FC<PersonneFormStepProps> = ({
         <TextField
           label="Nom"
           value={personneData.nom}
-          onChange={(e) => onPersonneDataChange({ ...personneData, nom: e.target.value.toUpperCase() })}
+          onChange={(e) => { if (!readOnlyIdentity) onPersonneDataChange({ ...personneData, nom: e.target.value.toUpperCase() }); }}
+          InputProps={{ readOnly: readOnlyIdentity }}
+          helperText={readOnlyIdentity ? 'Lecture seule depuis h_permis (sous-circuit Mise à jour requis)' : undefined}
           fullWidth
           required
           disabled={loading}
@@ -54,7 +58,9 @@ export const PersonneFormStep: React.FC<PersonneFormStepProps> = ({
         <TextField
           label="Prénom"
           value={personneData.prenom}
-          onChange={(e) => onPersonneDataChange({ ...personneData, prenom: e.target.value.toUpperCase() })}
+          onChange={(e) => { if (!readOnlyIdentity) onPersonneDataChange({ ...personneData, prenom: e.target.value.toUpperCase() }); }}
+          InputProps={{ readOnly: readOnlyIdentity }}
+          helperText={readOnlyIdentity ? 'Lecture seule depuis h_permis (sous-circuit Mise à jour requis)' : undefined}
           fullWidth
           disabled={loading}
         />

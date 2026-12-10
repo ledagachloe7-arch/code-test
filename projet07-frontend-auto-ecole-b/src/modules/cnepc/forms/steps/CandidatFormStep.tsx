@@ -30,6 +30,7 @@ export interface CandidatFormStepProps {
   onCreateCandidat: () => Promise<void>;
   onBack?: () => void;
   error?: string | null;
+  readOnlyIdentity?: boolean;
 }
 
 export const CandidatFormStep: React.FC<CandidatFormStepProps> = ({
@@ -39,6 +40,7 @@ export const CandidatFormStep: React.FC<CandidatFormStepProps> = ({
   onCreateCandidat,
   onBack,
   error,
+  readOnlyIdentity = false,
 }) => {
   const handleNipChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -59,7 +61,9 @@ export const CandidatFormStep: React.FC<CandidatFormStepProps> = ({
           label="Date de naissance"
           type="date"
           value={candidatData.date_naissance}
-          onChange={(e) => onCandidatDataChange({ ...candidatData, date_naissance: e.target.value })}
+          onChange={(e) => { if (!readOnlyIdentity) onCandidatDataChange({ ...candidatData, date_naissance: e.target.value }); }}
+          InputProps={{ readOnly: readOnlyIdentity }}
+          helperText={readOnlyIdentity ? 'Lecture seule depuis h_permis' : undefined}
           fullWidth
           required
           disabled={loading}
@@ -70,7 +74,9 @@ export const CandidatFormStep: React.FC<CandidatFormStepProps> = ({
         <TextField
           label="Lieu de naissance"
           value={candidatData.lieu_naissance}
-          onChange={(e) => onCandidatDataChange({ ...candidatData, lieu_naissance: e.target.value })}
+          onChange={(e) => { if (!readOnlyIdentity) onCandidatDataChange({ ...candidatData, lieu_naissance: e.target.value }); }}
+          InputProps={{ readOnly: readOnlyIdentity }}
+          helperText={readOnlyIdentity ? 'Lecture seule depuis h_permis' : undefined}
           fullWidth
           required
           disabled={loading}
@@ -124,7 +130,9 @@ export const CandidatFormStep: React.FC<CandidatFormStepProps> = ({
         <TextField
           label="Nationalité"
           value={candidatData.nationalite}
-          onChange={(e) => onCandidatDataChange({ ...candidatData, nationalite: e.target.value })}
+          onChange={(e) => { if (!readOnlyIdentity) onCandidatDataChange({ ...candidatData, nationalite: e.target.value }); }}
+          InputProps={{ readOnly: readOnlyIdentity }}
+          helperText={readOnlyIdentity ? 'Lecture seule depuis h_permis' : undefined}
           fullWidth
           required
           disabled={loading}

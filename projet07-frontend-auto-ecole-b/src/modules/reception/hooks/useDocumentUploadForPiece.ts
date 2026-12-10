@@ -194,7 +194,9 @@ export const useDocumentUploadForPiece = (
           });
           
           // Récupérer toutes les pièces justificatives et filtrer
-          const piecesResponse = await axiosClient.get('/pieces-justificatives');
+          const piecesResponse = await axiosClient.get('/pieces-justificatives', {
+            params: { per_page: 100 },
+          });
           let allPieces: any[] = [];
           
           if (piecesResponse.data) {
@@ -343,6 +345,10 @@ export const useDocumentUploadForPiece = (
       formData.append('documentable_id', docId);
       formData.append('documentable_type', 'App\\Models\\Dossier');
       formData.append('piece_justification_id', pieceId);
+      const rawTypeDocId = toScalarString(piece.type_document).trim();
+      if (/^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i.test(rawTypeDocId)) {
+        formData.append('type_document_id', rawTypeDocId);
+      }
       formData.append('valide', '0');
       formData.append('commentaires', '');
       formData.append('skip_alfresco', '1'); // Enregistrement en base uniquement, pas d'envoi vers Alfresco

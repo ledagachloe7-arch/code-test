@@ -8,7 +8,7 @@ import {
   LieuExamenData,
 } from '../forms/types';
 import { AutoEcole, TypeDemande } from '../services';
-import { buildNumeroPermis, buildNumeroOriginePermis, extractCategorieFromNumeroPermis, checkIsFicheEnregistre, findPermisByNumero, parseNumeroOriginePermisToParts } from '../forms/utils';
+import { buildNumeroPermis, buildNumeroOriginePermis, extractCategorieFromNumeroPermis, checkIsDuplicata, checkIsFicheEnregistre, findPermisByNumero, parseNumeroOriginePermisToParts, isFicheEnregistrementNumeroFormat, containsPermisLetterX } from '../forms/utils';
 import type { PermisFromApi, DataCategorieItem } from '../forms/steps';
 import { permisToDataCategorieItem } from '../forms/steps';
 import { gestionDossierService, autoEcoleService } from '../services';
@@ -158,6 +158,10 @@ interface CreateDossierContextType {
   permisListForModal: PermisFromApi[] | null;
   dataCategorie: DataCategorieItem[];
   setDataCategorie: (value: DataCategorieItem[] | ((prev: DataCategorieItem[]) => DataCategorieItem[])) => void;
+  codificationsOrigine: Record<string, string>;
+  setCodificationsOrigine: (
+    value: Record<string, string> | ((prev: Record<string, string>) => Record<string, string>)
+  ) => void;
   identitySearchNomForRefinement: string | null;
   clearIdentitySearchRefinement: () => void;
   handlePermisSelectionConfirm: (principalPermis: PermisFromApi, dataCategorieSelected: DataCategorieItem[]) => void;
@@ -290,6 +294,9 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
 
   const [permisListForModal, setPermisListForModal] = useState<PermisFromApi[] | null>(null);
   const [dataCategorie, setDataCategorie] = useState<DataCategorieItem[]>([...persisted.dataCategorie]);
+  const [codificationsOrigine, setCodificationsOrigine] = useState<Record<string, string>>({
+    ...(persisted.codificationsOrigine || {}),
+  });
   const [identitySearchNomForRefinement, setIdentitySearchNomForRefinement] = useState<string | null>(
     persisted.identitySearchNomForRefinement
   );
@@ -354,6 +361,7 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
       candidatTrouveFromPermisOrigine,
       candidatNonTrouveOrigine,
       dataCategorie,
+      codificationsOrigine,
       identitySearchNomForRefinement,
       numeroPermisDgdiVerified,
       numeroPermisDgdiBypass,
@@ -398,6 +406,7 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
       candidatTrouveFromPermisOrigine,
       candidatNonTrouveOrigine,
       dataCategorie,
+      codificationsOrigine,
       identitySearchNomForRefinement,
       numeroPermisDgdiVerified,
       numeroPermisDgdiBypass,
@@ -453,6 +462,16 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
       setVerificationErrorPrincipal('Veuillez remplir le numéro de permis');
       return;
     }
+
+    const isDuplicataRose = !isNouveauPermis && Boolean(selectedTypeDemande && checkIsDuplicata(selectedTypeDemande.name));
+    if (isFicheEnregistre && !isFicheEnregistrementNumeroFormat(numPermisComplet)) {
+      setVerificationErrorPrincipal('Pour une fiche d’enregistrement, le numéro doit impérativement respecter le format 5 chiffres + X + 5 chiffres (ex: 19991X00004).');
+      return;
+    }
+    if (isDuplicataRose && containsPermisLetterX(numPermisComplet)) {
+      setVerificationErrorPrincipal('Un numéro contenant la lettre X est interdit pour un DUPLICATA (Permis rose).');
+      return;
+    }
     
     setVerifyingPermisPrincipal(true);
     setVerificationErrorPrincipal(null);
@@ -462,7 +481,22 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
       const response = await gestionDossierService.getChangePermis(numPermisComplet);
 
       if (Array.isArray(response) && response.length > 1) {
-        setPermisListForModal(response);
+        const filtered = isFicheEnregistre
+          ? response.filter((r: any) => isFicheEnregistrementNumeroFormat(r?.numero_permis || ''))
+          : isDuplicataRose
+            ? response.filter((r: any) => r?.numero_permis && !containsPermisLetterX(r.numero_permis))
+            : response;
+        if (filtered.length === 0) {
+          setVerificationErrorPrincipal(
+            isFicheEnregistre
+              ? 'Aucune fiche d’enregistrement au format 5 chiffres + X + 5 chiffres (ex: 19991X00004) trouvée.'
+              : 'Aucun permis rose valide (sans la lettre X) trouvé pour cet usager.'
+          );
+          setPermisPrincipalVerified(false);
+          setVerifyingPermisPrincipal(false);
+          return;
+        }
+        setPermisListForModal(filtered);
         setVerifyingPermisPrincipal(false);
         return;
       }
@@ -482,12 +516,28 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
         return;
       }
 
+      const apiNum = String(permisDataFromApi.numero_permis || numPermisComplet).replace(/-/g, '').trim().toUpperCase();
+      if (isFicheEnregistre && !isFicheEnregistrementNumeroFormat(apiNum)) {
+        setVerificationErrorPrincipal(`Le numéro [${apiNum}] ne respecte pas le format 5 chiffres + X + 5 chiffres (ex: 19991X00004).`);
+        setPermisPrincipalVerified(false);
+        setVerifyingPermisPrincipal(false);
+        return;
+      }
+      if (isDuplicataRose && containsPermisLetterX(apiNum)) {
+        setVerificationErrorPrincipal(`Le numéro [${apiNum}] contient la lettre X, interdite pour un DUPLICATA (Permis rose).`);
+        setPermisPrincipalVerified(false);
+        setVerifyingPermisPrincipal(false);
+        return;
+      }
+
       setDataCategorie([permisToDataCategorieItem(permisDataFromApi)]);
+      setCodificationsOrigine({});
 
       const { expired, expiration_date } = getExpiredFieldsFromDateValidite(permisDataFromApi.date_validite);
       setPermisData(prev => ({
         ...prev,
-        numero_permis: numPermisComplet,
+        numero_permis: apiNum,
+        derniere_categorie: undefined,
         lieu_de_dobtention_du_permis: permisDataFromApi.lieu_obtention || prev.lieu_de_dobtention_du_permis || '',
         date_de_dobtention_du_permis: permisDataFromApi.date_obtention ? permisDataFromApi.date_obtention.split('T')[0] : prev.date_de_dobtention_du_permis || '',
         date_de_delivrance_du_permis: permisDataFromApi.date_validite ? permisDataFromApi.date_validite.split('T')[0] : prev.date_de_delivrance_du_permis || '',
@@ -497,7 +547,7 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
         suspended_date: undefined,
       }));
 
-      setNumeroPermis(numPermisComplet);
+      setNumeroPermis(apiNum);
       
       // Extraire et stocker la catégorie depuis l'API ou depuis le numéro de permis
       // PRIORITÉ 1: Catégorie depuis l'API
@@ -527,33 +577,24 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
           });
           
           setNumeroPermisParts(prev => {
-            // Si la catégorie actuelle est valide, la conserver
-            // Sinon, garder la catégorie existante si elle existe (l'utilisateur peut l'avoir sélectionnée après)
+            // Pour fiche d'enregistrement, ne jamais remplacer X par la lettre de catégorie
+            if (isFicheEnregistre || prev.categorie?.toUpperCase() === 'X' || isFicheEnregistrementNumeroFormat(apiNum)) {
+              return { ...prev, categorie: 'X' };
+            }
             const nouvelleCategorie = categorieValide ? categorieActuelle : (prev.categorie || '');
-            console.log('📝 [handleVerifyPermisPrincipal] Mise à jour numeroPermisParts avec catégorie:', {
-              ancienne: prev.categorie,
-              categorieActuelle,
-              categorieValide,
-              nouvelle: nouvelleCategorie,
-              categoriesDisponibles: categories,
-            });
             return {
               ...prev,
-              // Conserver la catégorie si elle est valide, sinon garder celle qui était déjà là
               categorie: nouvelleCategorie,
             };
           });
         } else {
-          // Une seule catégorie, la définir directement (PRIORITÉ sur la catégorie du formulaire)
           const categorieUnique = categories[0] || '';
-          console.log('✅ [handleVerifyPermisPrincipal] Catégorie unique détectée depuis l\'API et stockée:', {
-            categorieUnique,
-            categorieAnterieure: numeroPermisParts.categorie,
-          });
           setAvailableCategories([]);
           setNumeroPermisParts(prev => ({
             ...prev,
-            categorie: categorieUnique, // Toujours utiliser la catégorie de l'API
+            categorie: (isFicheEnregistre || prev.categorie?.toUpperCase() === 'X' || isFicheEnregistrementNumeroFormat(apiNum))
+              ? 'X'
+              : categorieUnique,
           }));
         }
       } 
@@ -631,30 +672,17 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
         }
       }
 
-      // Pour tous les cas (DUPLICATA, etc.), si la catégorie contient C, D ou E et que l'API renvoie numero_origine_permis,
-      // auto-compléter aussi le permis d'origine "général" (PermisOrigineStep).
-      if (permisDataFromApi.categorie && permisDataFromApi.numero_origine_permis) {
-        const categorieUpper = permisDataFromApi.categorie.toUpperCase();
-        const categories = categorieUpper.split(',').map((c: string) => c.trim());
-        const needsPermisOrigine = categories.some((cat: string) => ['C', 'D', 'E'].includes(cat));
-
-        if (needsPermisOrigine) {
-          console.log('✅ [handleVerifyPermisPrincipal] Auto-complétion du permis d\'origine (tous cas) pour catégorie:', categorieUpper);
-          console.log('📋 [handleVerifyPermisPrincipal] Numéro permis d\'origine (API):', permisDataFromApi.numero_origine_permis);
-
-          const numOriginePermis = (permisDataFromApi.numero_origine_permis || '').trim();
-          const { format: formatOrigine, parts: partsOrigine } = parseNumeroOriginePermisToParts(numOriginePermis);
-
-          setNumeroOriginePermisParts(partsOrigine);
-          setPermisOrigineFormat(formatOrigine);
-
-          // Stocker aussi dans permisData pour l'affichage / la finalisation
-          setPermisData(prev => ({
-            ...prev,
-            numero_origine_permis: numOriginePermis,
-            lieu_de_dobtention_du_permis: permisDataFromApi.lieu_origine || prev.lieu_de_dobtention_du_permis || '',
-          }));
-        }
+      // Pour tous les cas (Fiche d'enregistrement, DUPLICATA C/D/E, etc.), si l'API renvoie numero_origine_permis,
+      // auto-compléter en saisie libre (format 'op') le permis d'origine (PermisOrigineStep).
+      if (permisDataFromApi.numero_origine_permis && (isFicheEnregistre || (permisDataFromApi.categorie && String(permisDataFromApi.categorie).toUpperCase().split(',').map((c: string) => c.trim()).some((cat: string) => ['C', 'D', 'E'].includes(cat))))) {
+        const numOriginePermis = String(permisDataFromApi.numero_origine_permis || '').trim();
+        setNumeroOriginePermisParts({ annee: '', province: '', categorie: '', numero: numOriginePermis });
+        setPermisOrigineFormat('op');
+        setPermisData(prev => ({
+          ...prev,
+          numero_origine_permis: numOriginePermis,
+          lieu_de_dobtention_du_permis: permisDataFromApi.lieu_origine || prev.lieu_de_dobtention_du_permis || '',
+        }));
       }
 
       // Rechercher un candidat existant avec nom, prénom et date de naissance
@@ -801,7 +829,7 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
     } finally {
       setVerifyingPermisPrincipal(false);
     }
-  }, [numeroPermisParts, permisFormat, isFicheEnregistre, setNumeroBOriginePermisParts, setPermisBOrigineFormat, setPermisBOrigineData]);
+  }, [numeroPermisParts, permisFormat, isFicheEnregistre, isNouveauPermis, selectedTypeDemande, setNumeroBOriginePermisParts, setPermisBOrigineFormat, setPermisBOrigineData]);
 
   const handlePermisSelectionClose = useCallback(() => {
     setPermisListForModal(null);
@@ -823,10 +851,26 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
       try {
         const response = await gestionDossierService.getChangePermisByIdentity(nomTrim, prenomTrim, dateTrim);
         const resultsArray = Array.isArray(response) ? response : (response && typeof response === 'object' ? [response] : []);
-        const hasResults = resultsArray.length > 0 && resultsArray.some((r: any) => r?.numero_permis);
-        if (hasResults) {
-          setPermisListForModal(resultsArray);
+        const isDuplicataRose = !isNouveauPermis && Boolean(selectedTypeDemande && checkIsDuplicata(selectedTypeDemande.name));
+        const hasAnyResults = resultsArray.length > 0 && resultsArray.some((r: any) => r?.numero_permis);
+        const filteredResults = isFicheEnregistre
+          ? resultsArray.filter((r: any) => isFicheEnregistrementNumeroFormat(r?.numero_permis || ''))
+          : isDuplicataRose
+            ? resultsArray.filter((r: any) => r?.numero_permis && !containsPermisLetterX(r.numero_permis))
+            : resultsArray;
+        if (filteredResults.length > 0) {
+          setPermisListForModal(filteredResults);
           if (nomTrim) setIdentitySearchNomForRefinement(nomTrim);
+          setVerifyingPermisPrincipal(false);
+          return;
+        }
+        if (hasAnyResults && (isFicheEnregistre || isDuplicataRose)) {
+          setVerificationErrorPrincipal(
+            isFicheEnregistre
+              ? 'Aucune fiche d’enregistrement au format 5 chiffres + X + 5 chiffres (ex: 19991X00004) trouvée pour cette identité.'
+              : 'Aucun permis rose valide (sans la lettre X) trouvé pour cette identité.'
+          );
+          setPermisPrincipalVerified(false);
           setVerifyingPermisPrincipal(false);
           return;
         }
@@ -846,21 +890,37 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
         setVerifyingPermisPrincipal(false);
       }
     },
-    []
+    [isFicheEnregistre, isNouveauPermis, selectedTypeDemande]
   );
 
   const handlePermisSelectionConfirm = useCallback(
     async (principalPermis: PermisFromApi, dataCategorieSelected: DataCategorieItem[]) => {
       setDataCategorie(dataCategorieSelected);
+      setCodificationsOrigine({});
       setPermisListForModal(null);
       setIdentitySearchNomForRefinement(null);
       const permisDataFromApi = principalPermis as any;
-      const numPermisComplet = principalPermis.numero_permis || '';
+      const numPermisComplet = String(principalPermis.numero_permis || '').replace(/-/g, '').trim().toUpperCase();
 
       const { expired, expiration_date } = getExpiredFieldsFromDateValidite(permisDataFromApi.date_validite);
+      const collectedCategories = Array.from(
+        new Set(
+          [
+            ...dataCategorieSelected.map((item) => item.classe),
+            String(permisDataFromApi.categorie ?? ''),
+          ]
+            .flatMap((raw) => String(raw || '').split(/[,;/]+/))
+            .map((c) => c.trim().toUpperCase())
+            .filter(Boolean)
+        )
+      );
+      const nonXCategories = collectedCategories.filter((c) => c !== 'X');
+      const autoDerniereCategorie = nonXCategories.length === 1 ? nonXCategories[0] : undefined;
+
       setPermisData(prev => ({
         ...prev,
         numero_permis: numPermisComplet,
+        derniere_categorie: autoDerniereCategorie,
         lieu_de_dobtention_du_permis: permisDataFromApi.lieu_obtention || prev.lieu_de_dobtention_du_permis || '',
         date_de_dobtention_du_permis: permisDataFromApi.date_obtention ? String(permisDataFromApi.date_obtention).split('T')[0] : prev.date_de_dobtention_du_permis || '',
         date_de_delivrance_du_permis: permisDataFromApi.date_validite ? String(permisDataFromApi.date_validite).split('T')[0] : prev.date_de_delivrance_du_permis || '',
@@ -870,19 +930,27 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
         suspended_date: undefined,
       }));
       setNumeroPermis(numPermisComplet);
-      const parts = numPermisComplet.split('-');
-      if (parts.length === 4) {
-        setNumeroPermisParts({ annee: parts[0] || '', province: parts[1] || '', categorie: parts[2] || '', numero: parts[3] || '' });
+      const compactMatch = numPermisComplet.match(/^(\d{4})(\d)([A-Z])(\d+)$/);
+      if (compactMatch) {
+        setNumeroPermisParts({
+          annee: compactMatch[1],
+          province: compactMatch[2],
+          categorie: compactMatch[3],
+          numero: compactMatch[4],
+        });
       } else {
         const cat = permisDataFromApi.categorie;
         const firstCat = cat ? String(cat).toUpperCase().split(',')[0].trim() : '';
-        setNumeroPermisParts(prev => ({ ...prev, categorie: firstCat }));
+        setNumeroPermisParts(prev => ({
+          ...prev,
+          categorie: (isFicheEnregistre || isFicheEnregistrementNumeroFormat(numPermisComplet)) ? 'X' : firstCat,
+        }));
       }
-      if (permisDataFromApi.categorie) {
-        const categories = String(permisDataFromApi.categorie).toUpperCase().split(',').map((c: string) => c.trim()).filter(Boolean);
-        if (categories.length > 1) setAvailableCategories(categories);
-        else setAvailableCategories([]);
-      } else setAvailableCategories([]);
+      if (collectedCategories.length > 1) {
+        setAvailableCategories(collectedCategories);
+      } else {
+        setAvailableCategories([]);
+      }
       setPermisPrincipalVerified(true);
       setVerificationErrorPrincipal(null);
 
@@ -903,20 +971,15 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
           }));
         }
       }
-      if (permisDataFromApi.categorie && permisDataFromApi.numero_origine_permis) {
-        const categorieUpper = String(permisDataFromApi.categorie).toUpperCase();
-        const cats = categorieUpper.split(',').map((c: string) => c.trim());
-        if (cats.some((cat: string) => ['C', 'D', 'E'].includes(cat))) {
-          const numOriginePermis = (permisDataFromApi.numero_origine_permis || '').trim();
-          const { format: formatOrigine, parts: partsOrigine } = parseNumeroOriginePermisToParts(numOriginePermis);
-          setNumeroOriginePermisParts(partsOrigine);
-          setPermisOrigineFormat(formatOrigine);
-          setPermisData(prev => ({
-            ...prev,
-            numero_origine_permis: numOriginePermis,
-            lieu_de_dobtention_du_permis: permisDataFromApi.lieu_origine || prev.lieu_de_dobtention_du_permis || '',
-          }));
-        }
+      if (permisDataFromApi.numero_origine_permis && (isFicheEnregistre || (permisDataFromApi.categorie && String(permisDataFromApi.categorie).toUpperCase().split(',').map((c: string) => c.trim()).some((cat: string) => ['C', 'D', 'E'].includes(cat))))) {
+        const numOriginePermis = String(permisDataFromApi.numero_origine_permis || '').trim();
+        setNumeroOriginePermisParts({ annee: '', province: '', categorie: '', numero: numOriginePermis });
+        setPermisOrigineFormat('op');
+        setPermisData(prev => ({
+          ...prev,
+          numero_origine_permis: numOriginePermis,
+          lieu_de_dobtention_du_permis: permisDataFromApi.lieu_origine || prev.lieu_de_dobtention_du_permis || '',
+        }));
       }
       if (permisDataFromApi.nom && permisDataFromApi.prenom && permisDataFromApi.date_naissance) {
         try {
@@ -1234,7 +1297,7 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
     setCandidatNonTrouveOrigine(false);
     setNumeroPermis('');
     setPermisFormat('standard');
-    setPermisOrigineFormat('standard');
+    setPermisOrigineFormat('op');
     setNumeroPermisParts({
       annee: '',
       province: '',
@@ -1309,6 +1372,7 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
     setSuccess(null);
     setPermisListForModal(null);
     setDataCategorie([]);
+    setCodificationsOrigine({});
     setIdentitySearchNomForRefinement(null);
     setNumeroPermisDgdiVerified(false);
     setNumeroPermisDgdiBypass(false);
@@ -1416,6 +1480,8 @@ export const CreateDossierProvider: React.FC<CreateDossierProviderProps> = ({ ch
     permisListForModal,
     dataCategorie,
     setDataCategorie,
+    codificationsOrigine,
+    setCodificationsOrigine,
     identitySearchNomForRefinement,
     clearIdentitySearchRefinement,
     handlePermisSelectionConfirm,

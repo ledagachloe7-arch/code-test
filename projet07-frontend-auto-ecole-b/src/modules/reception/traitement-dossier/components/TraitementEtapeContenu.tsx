@@ -182,7 +182,7 @@ export const CircuitEtapeStepContent: React.FC<EtapeAccordionProps> = ({
                           (etape.code?.toUpperCase().includes('PAIEMENT') ?? false);
 
   const circuitPrivileged = hasFullCircuitPrivileges(userRole);
-  const authorized = isUserAuthorized(userRole, etape.roles);
+  const authorized = isUserAuthorized(userRole, etape.roles, Boolean(etape.is_sous_circuit));
 
   // Pré-remplir l'input de vérification avec le code de paiement (API ou navigation Finance)
   React.useEffect(() => {

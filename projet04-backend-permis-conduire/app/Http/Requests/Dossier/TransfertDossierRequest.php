@@ -21,6 +21,8 @@ class TransfertDossierRequest extends FormRequest
             'dossiers' => ['nullable', 'array', 'max:100'],
             'dossiers.*.dossier_id' => ['required_with:dossiers', 'uuid', 'exists:dossiers,id'],
             'dossiers.*.type_demande_id' => ['required_with:dossiers', 'uuid', 'exists:type_demandes,id'],
+            'bypass_payment' => ['nullable', 'boolean'],
+            'force_bypass' => ['nullable', 'boolean'],
         ];
 
         $this->addConditionalRules($rules);

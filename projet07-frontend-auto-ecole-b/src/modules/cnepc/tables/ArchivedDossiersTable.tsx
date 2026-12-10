@@ -48,6 +48,8 @@ import { autoEcoleService, gestionDossierService, referentielService, typeDemand
 import { GestionDossierFilters, GestionDossierListResponse } from '../types/gestion-dossier';
 import { getTypeDemandeDisplayName } from '../pages/UsagerDossierPage/utils';
 import { DossierForm } from '../forms';
+import { useUserRole } from '../../reception/hooks/useUserRole';
+import { isAdminRole } from '../../reception/utils/roleHelpers';
 
 interface ArchivedDossiersTableProps {
   refreshTrigger?: number;
@@ -55,6 +57,8 @@ interface ArchivedDossiersTableProps {
 
 const ArchivedDossiersTable: React.FC<ArchivedDossiersTableProps> = ({ refreshTrigger }) => {
   const navigate = useNavigate();
+  const userRole = useUserRole();
+  const isAdmin = isAdminRole(userRole);
   const [dossiers, setDossiers] = useState<Dossier[]>([]);
   const [allDossiers, setAllDossiers] = useState<Dossier[]>([]);
   const [loading, setLoading] = useState(false);
@@ -409,6 +413,10 @@ const ArchivedDossiersTable: React.FC<ArchivedDossiersTableProps> = ({ refreshTr
   const handleMenuClose = () => { setAnchorEl(null); setSelectedRowId(null); };
 
   const handleEdit = () => {
+    if (!isAdmin) {
+      handleMenuClose();
+      return;
+    }
     const dossier = dossiers.find((d) => d.id === selectedRowId);
     if (!dossier) {
       handleMenuClose();
@@ -727,7 +735,11 @@ const ArchivedDossiersTable: React.FC<ArchivedDossiersTableProps> = ({ refreshTr
           <ListItemIcon><LockOpen fontSize="small" /></ListItemIcon>
           <ListItemText>{openingDossierId === selectedRowId ? 'Ouverture…' : 'Ouvrir pour traitement'}</ListItemText>
         </MenuItem>
-        <MenuItem onClick={handleEdit}>
+        <MenuItem
+          onClick={handleEdit}
+          disabled={!isAdmin}
+          title={!isAdmin ? 'Réservé aux administrateurs' : undefined}
+        >
           <ListItemIcon><Edit fontSize="small" /></ListItemIcon>
           <ListItemText>Modifier</ListItemText>
         </MenuItem>

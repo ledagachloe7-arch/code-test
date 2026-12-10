@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\FlushesCacheTags;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -9,7 +10,15 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Referentiel extends Model
 {
-    use HasUuids;
+    use FlushesCacheTags, HasUuids;
+
+    /**
+     * @return list<string>
+     */
+    protected static function cacheTagsToFlush(): array
+    {
+        return ['referentiels'];
+    }
 
     protected $table = 'referentiels';
 

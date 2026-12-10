@@ -34,85 +34,39 @@ export const useEtapeTransmission = (
 
     try {
       setTransmittingEtape(etape.id);
-      console.log('📤 Finalisation de la dernière étape...', {
-        currentEtape: etape.libelle,
-        etapeId: etape.id
-      });
-
-      // Marquer l'étape actuelle comme complétée (sans ajouter " - Complété" au libellé)
-      const statutLibelle = etape.libelle || '';
-      if (etape.statut_id) {
-        try {
-          const completedPayload = {
-            libelle: statutLibelle,
-            annulable: false,
-            final: true
-          };
-
-          try {
-            await axiosClient.patch(`/workflow/statuts/${etape.statut_id}`, completedPayload);
-            console.log('✅ Statut de la dernière étape mis à jour comme complété');
-          } catch (completedError: any) {
-            console.warn('⚠️ Impossible de mettre à jour le statut:', completedError);
-            try {
-              await axiosClient.put(`/workflow/statuts/${etape.statut_id}`, completedPayload);
-              console.log('✅ Statut mis à jour (PUT)');
-            } catch (putError: any) {
-              console.warn('⚠️ Impossible de mettre à jour le statut avec PUT:', putError);
-            }
-          }
-        } catch (err: any) {
-          console.warn('⚠️ Erreur lors du marquage:', err);
-        }
-      }
-
-      // Statut du dossier : on envoie le libellé de l’étape complétée (string). Le backend doit l’accepter dans UpdateDossierRequest (règle statut => string).
-      try {
-        await circuitSuiviService.updateDossierStatut(dossierId, statutLibelle, { asStatutId: false });
-      } catch (dossierErr: any) {
-        console.warn('⚠️ Impossible de mettre à jour le statut du dossier:', dossierErr);
-        const msg = dossierErr?.response?.data?.message || dossierErr?.message || 'Statut dossier non mis à jour';
-        toast.error(`Statut du dossier: ${msg}`, { position: 'bottom-right', duration: 5000 });
-      }
+      await circuitSuiviService.finalizeAndSendToCneddt(dossierId, {});
 
       if (markEtapeAsCompleted) {
         markEtapeAsCompleted(etape.id);
-        console.log('✅ Dernière étape marquée comme complétée:', etape.id);
       }
 
-      // IMPORTANT: Vider le cache du circuit pour forcer le rechargement avec les nouveaux statuts
       circuitSuiviService.clearCache();
-      console.log('🗑️ Cache du circuit vidé pour forcer le rechargement (dernière étape)');
 
       if (onDocumentUploaded) {
         await onDocumentUploaded();
-        // Attendre un peu pour laisser le temps au backend de mettre à jour le statut
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        // Recharger à nouveau pour récupérer le circuit mis à jour avec le nouveau statut_libelle
-        await onDocumentUploaded();
       }
 
-      // Émettre un événement pour déclencher le rechargement du circuit
       window.dispatchEvent(new CustomEvent('circuitReload', {
         detail: { dossierId, circuitId: circuit.id }
       }));
 
       if (onDossierStatutUpdated) {
-        await new Promise(r => setTimeout(r, 400));
+        await new Promise(r => setTimeout(r, 300));
         await onDossierStatutUpdated();
       }
 
-      toast.success(`Dernière étape complétée avec succès: ${etape.libelle}`, {
+      toast.success('Dossier finalisé et transmis à la CNEDDT pour édition de la carte (DOSSIER ENVOYER).', {
         position: 'bottom-right',
         duration: 4000
       });
     } catch (error: any) {
-      console.error('❌ Erreur lors de la finalisation:', error);
-      const errorMessage = error.response?.data?.message || error.message || 'Erreur lors de la finalisation';
+      console.error('❌ Erreur lors de la finalisation CNEDDT:', error);
+      const errorMessage = error.response?.data?.message || error.message || 'Erreur lors de la finalisation et envoi CNEDDT';
       toast.error(`Erreur: ${errorMessage}`, {
         position: 'bottom-right',
         duration: 5000
       });
+      throw error;
     } finally {
       setTransmittingEtape(null);
     }
@@ -185,98 +139,26 @@ export const useEtapeTransmission = (
 
     try {
       setTransmittingEtape(etape.id);
-      console.log('📤 Transmission de l\'étape vers l\'étape suivante...', {
-        currentEtape: etape.libelle,
-        nextEtape: nextEtape.libelle
+      await circuitSuiviService.executeDossierTransition(dossierId, {
+        target_etape_id: nextEtape.id
       });
-
-      // Priorité : API dédiée /workflow/etapes/transmettre (gère l'ordre des étapes, y compris après ajout d'une étape)
-      let transmitted = false;
-      try {
-        await circuitSuiviService.transmettreEtape(etape.id, circuit.id, dossierId);
-        transmitted = true;
-        console.log('✅ Transmission via API etapes/transmettre');
-      } catch (apiErr: any) {
-        console.warn('⚠️ API transmettre échouée, repli sur mise à jour des statuts:', apiErr?.response?.status, apiErr?.message);
-      }
-
-      if (!transmitted) {
-        if (!nextEtape.statut_id) {
-          toast.error('Impossible de passer à l\'étape suivante: statut manquant', {
-            position: 'bottom-right',
-            duration: 4000
-          });
-          setTransmittingEtape(null);
-          return;
-        }
-        const statutId = nextEtape.statut_id;
-        // Ne pas envoyer "code" : contrainte unique statuts_code_unique, un autre statut peut déjà avoir ce code
-        const payload = {
-          libelle: nextEtape.statut_libelle || nextEtape.libelle || '',
-          annulable: true,
-          final: false
-        };
-        try {
-          await axiosClient.put(`/workflow/statuts/${statutId}`, payload);
-        } catch (putError: any) {
-          if (putError.response?.status === 405 || putError.response?.status === 404 || putError.response?.status === 500) {
-            await axiosClient.patch(`/workflow/statuts/${statutId}`, payload);
-          } else {
-            throw putError;
-          }
-        }
-        if (etape.statut_id) {
-          const completedPayload = {
-            libelle: etape.libelle || '',
-            annulable: false,
-            final: false
-          };
-          try {
-            await axiosClient.patch(`/workflow/statuts/${etape.statut_id}`, completedPayload);
-          } catch {
-            try {
-              await axiosClient.put(`/workflow/statuts/${etape.statut_id}`, completedPayload);
-            } catch {
-              // ignoré
-            }
-          }
-        }
-      }
-
-      const statutLibelle = nextEtape.libelle || etape.libelle || '';
-      // Statut du dossier : on envoie le libellé de l’étape complétée (string). Le backend doit l’accepter dans UpdateDossierRequest (règle statut => string).
-      try {
-        await circuitSuiviService.updateDossierStatut(dossierId, statutLibelle, { asStatutId: false });
-      } catch (dossierErr: any) {
-        console.warn('⚠️ Impossible de mettre à jour le statut du dossier:', dossierErr);
-        const msg = dossierErr?.response?.data?.message || dossierErr?.message || 'Statut dossier non mis à jour';
-        toast.error(`Statut du dossier: ${msg}`, { position: 'bottom-right', duration: 5000 });
-      }
 
       if (markEtapeAsCompleted) {
         markEtapeAsCompleted(etape.id);
-        console.log('✅ Étape marquée comme complétée:', etape.id);
       }
 
-      // IMPORTANT: Vider le cache du circuit pour forcer le rechargement avec les nouveaux statuts
       circuitSuiviService.clearCache();
-      console.log('🗑️ Cache du circuit vidé pour forcer le rechargement');
 
       if (onDocumentUploaded) {
         await onDocumentUploaded();
-        // Attendre un peu pour laisser le temps au backend de mettre à jour le statut
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        // Recharger à nouveau pour récupérer le circuit mis à jour avec le nouveau statut_libelle
-        await onDocumentUploaded();
       }
 
-      // Émettre un événement pour déclencher le rechargement du circuit
       window.dispatchEvent(new CustomEvent('circuitReload', {
         detail: { dossierId, circuitId: circuit.id }
       }));
 
       if (onDossierStatutUpdated) {
-        await new Promise(r => setTimeout(r, 400));
+        await new Promise(r => setTimeout(r, 300));
         await onDossierStatutUpdated();
       }
 

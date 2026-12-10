@@ -2,7 +2,7 @@
 
 > **Projet :** Système de Gestion du Permis de Conduire (DGTT)  
 > **Branche de travail :** `yaf-test-branch`  
-> **Dernière mise à jour :** 1er Novembre 2026  
+> **Dernière mise à jour :** 9 Décembre 2026  
 > **Auteur / Suivi :** Équipe Projet & Antigravity  
 
 Ce document constitue le **Wiki officiel et le journal de bord** de la branche `yaf-test-branch`. Il centralise l'architecture, la configuration des environnements, l'état des bases de données Supabase, les comptes d'accès, ainsi que le registre exhaustif de toutes les améliorations et corrections apportées.
@@ -256,6 +256,100 @@ L'interface de connexion utilise la route API **`POST /api/auth/login-direct`**.
     * **Robustification de `MinioService.php`** : Création automatique du bucket (`ensureBucketExists()`), assainissement des noms de dossiers/fichiers et gestion fiable des URLs temporaires.
     * **Suppression d'Alfresco** : Remplacement de `AlfrescoCrudService` par `MinioService` dans `DossierController::uploadDocument()` et `DocumentController::store()` / `download()`.
   * **Résultat :** Tous les documents téléversés (pièces justificatives, dossiers) sont désormais stockés et servis via MinIO local sans aucune dépendance envers Alfresco.
+
+---
+
+### [2026-12-02] - Assouplissement et correction de la validation d'unicité des Circuits
+
+* **Composant/Projet concerné :** `projet04-backend-permis-conduire` (Validation Workflow Circuits)
+  * **Fichiers modifiés :**
+    * `projet04-backend-permis-conduire/app/Http/Requests/Circuit/StoreCircuitRequest.php`
+    * `projet04-backend-permis-conduire/app/Http/Requests/Circuit/UpdateCircuitRequest.php`
+  * **Description du Problème :**
+    * La création d'un nouveau circuit échouait en HTTP 422 (`The libelle has already been taken.`) dès qu'un autre circuit portait déjà le même nom (`libelle`), même pour une entité (`nom_entite`), un type de permis ou une nationalité différente. De plus, `StoreCircuitRequest` et `UpdateCircuitRequest` utilisaient à tort le champ `nom` au lieu de `libelle`.
+  * **Solution Mise en Œuvre :**
+    * Scoping de la règle `Rule::unique('circuits', 'libelle')` sur le quadruplet `(libelle, nom_entite, type_permis, nationalite)`.
+    * Correction du message français `libelle.unique` et alignement de `UpdateCircuitRequest` sur la colonne réelle `libelle`.
+  * **Résultat :** Il est désormais possible de créer plusieurs circuits partageant un même libellé dès lors qu'ils ciblent une entité, un type de permis ou une nationalité distincts.
+
+---
+
+### [2026-12-05] - Centralisation Serveur des Règles de Création de Dossier (`DUPLICATA` & `DUPLICATAFICHEENREGISTREMENT`)
+
+* **Composants/Projets concernés :** `projet04-backend-permis-conduire` & `projet07-frontend-auto-ecole-b`
+  * **Fichiers créés / modifiés :**
+    * Backend :
+      * `app/Services/HPermisService.php` & `app/Http/Controllers/HPermisController.php`
+      * `app/Services/DossierCreationService.php` *(nouveau)*
+      * `app/Http/Requests/Dossier/StoreDossierRequest.php`
+      * `app/Http/Controllers/Api/DossierController.php`
+      * `routes/api.php`
+      * `tests/Feature/DossierCreationRulesTest.php` *(nouveau)*
+    * Frontend :
+      * `src/modules/demande/types/index.ts`
+      * `src/modules/demande/services/demande.service.ts`
+      * `src/modules/demande/pages/NouvelleDemandeePage.tsx`
+      * `src/modules/cnepc/forms/CreateDossierForm.tsx`, `types.ts`, `utils.ts`, `validation.ts`, `dossierCreationReadiness.ts`
+      * `src/modules/cnepc/forms/steps/NumeroPermisStep.tsx`, `PermisInfoStep.tsx`, `PersonneFormStep.tsx`, `CandidatFormStep.tsx`, `FinalisationStep.tsx`
+  * **Description du Problème :**
+    * La logique métier de création de dossier était exécutée côté frontend, provoquant notamment la substitution du `X` en `B` sur les fiches d'enregistrement (`19991X00004`), l'obligation manuelle du permis `B` pour `F`/`A1`/`A`, l'absence d'interrogation unifiée de `h_e_permis` dans `HPermisController::index()`, et l'édition libre de champs devant provenir en lecture seule de `h_permis`.
+  * **Solution Mise en Œuvre :**
+    * **`HPermisService::search()` unifié :** Interrogation combinée et extensible de `h_permis`, `h_e_permis` et `registre_permis` avec déduplication et respect exact du caractère `X`.
+    * **Moteur serveur `DossierCreationService` + `POST /api/dossiers/creation/verifier-permis` + validation dans `POST /api/dossiers` :**
+      * **`DUPLICATAFICHEENREGISTREMENT` :** Format strict `^\d{5}X\d{5}$` (5 chiffres + `X` + 5 chiffres), conservation intégrale du `X` jusqu'à `dossiers.numero_permis`, `data_categorie` et transfert CNEDDT (`numero_driving_license`), et `numero_origine_permis` obligatoire (format libre selon pays).
+      * **`DUPLICATA` & `DUPLICATAFICHEENREGISTREMENT` (règle de catégories) :** Sur les deux circuits, les catégories `C`, `D` et `E` exigent la présence du permis `B` dans l'historique (`h_permis` / `h_e_permis`), tandis que `F`, `A1` et `A` restent autorisées sans `B`.
+      * **`DUPLICATA` (Permis rose) :** Rejet bloquant de tout numéro contenant `X`.
+      * **Étapes 3, 4 et 5 :** Identité (`nom`, `prenom`, `date_naissance`, `lieu_naissance`, `nationalite`) et métadonnées permis (`lieu_obtention`, `date_obtention`, `date_validite`) verrouillées en lecture seule depuis les tables historiques (valeurs nulles tolérées) ; correspondance multi-catégories strictement filtrée sur `(nom, prenom, date_naissance, lieu_naissance)` avec pré-sélection par défaut ; conservation de `auto_ecole_id` et retrait de `formation_id` de tout le processus de création ; sélection obligatoire de `derniere_categorie` validée contre `h_permis` / `h_e_permis` pour déduire `referenciel_id` sans altérer `X`.
+    * **Tests & Vérifications :** `tests/Feature/DossierCreationRulesTest.php` (`5 tests, 32 assertions`) et build frontend validés (`CreateDossierForm` + `NouvelleDemandeePage`).
+  * **Résultat :** Les deux circuits de création de dossier sur permis existant sont désormais pilotés de façon déterministe et sécurisée par le backend.
+
+---
+
+### [2026-12-09] - Verrous de Création (Âge ≥ 17 ans / `h_permis`) & Suivi Complet des Paiements (`410` / `420` / `421`)
+
+* **Composant/Projet concerné :** `projet04-backend-permis-conduire`
+  * **Fichiers créés / modifiés :**
+    * `database/migrations/2026_12_09_090000_add_statut_to_paiements_table.php` *(nouveau)*
+    * `app/Exceptions/DossierHttpException.php` *(nouveau)*
+    * `app/Models/Paiement.php`, `app/Models/Dossier.php`, `app/Http/Resources/PaiementResource.php`
+    * `app/Services/DossierCreationService.php`, `app/Services/PaiementHistoriqueService.php`, `app/Services/WorkflowService.php`
+    * `app/Http/Controllers/Api/DossierController.php`, `app/Http/Controllers/Api/DossierWorkflowController.php`, `app/Http/Controllers/Api/PaiementController.php`, `app/Http/Requests/Dossier/TransfertDossierRequest.php`
+    * `tests/Feature/DossierCreationRulesTest.php`, `tests/Feature/WorkflowEngineTest.php`
+  * **Fonctionnalités ajoutées :**
+    * **Âge minimum à l'obtention (HTTP `410`) :** Vérification que l'usager avait au moins 17 ans à la date d'obtention de **toutes** les catégories sélectionnées (fallback sur `date_de_dobtention_du_permis` du dossier si `date_obtention` est `null` en base ; refus en `410` si absente ou `< 17` ans).
+    * **Concordance `h_permis` (HTTP `421`) :** Vérification de correspondance `numero_permis`, `date_naissance`, `nom`, `prenom` contre `h_permis`/`h_e_permis`, en tolérant les corrections auditées par `MISE_A_JOUR` (`workflow_context['mise_a_jour_audits']`).
+    * **Cycle de vie `paiements.statut` (`'non payer'` / `'payer'`) & verrou CNEDDT (HTTP `420`) :**
+      * Écriture initiale (`ATTENTE-{code_paiement}`, `statut = 'non payer'`) dès le passage en `EN_ATTENTE_PAIEMENT` (`Dossier::saved`, `WorkflowService::executeTransition()`, `integrerSousCircuits()`).
+      * Passage automatique à `'payer'` à la confirmation de paiement (`PaiementHistoriqueService::creerPaiement()`, `PaiementController::store()`).
+      * En cas de `bypass_payment` / `force_bypass` autorisé, écriture/maintien de la ligne `'non payer'` faisant foi tout en laissant avancer ou transférer le dossier.
+      * Blocage en **HTTP `420`** avant tout envoi CNEDDT (`/workflow/finaliser-cneddt` et `/dossiers/transfert`) si aucun paiement `'payer'` ne correspond au titulaire du dossier.
+
+* **Composants/Projets concernés :** `projet04-backend-permis-conduire` & `projet07-frontend-auto-ecole-b`
+  * **Modifications complémentaires (`2026-12-09`) :**
+    * **Priorité au numéro de permis catégorie `B` (`DossierCreationService::prepareDuplicata`) :** En multi-catégories (`DUPLICATA`), la sélection de `derniere_categorie` sert uniquement à résoudre `referenciel_id` ; `dossiers.numero_permis` conserve systématiquement le numéro de la catégorie `B` dès lors que l'usager la détient dans la sélection (fallback sur le permis sélectionné uniquement si l'usager ne détient pas `B`).
+    * **Bouton « Modifier » dossier réservé aux administrateurs :** Dans [`GestionDossierTable.tsx`](projet07-frontend-auto-ecole-b/src/modules/cnepc/tables/GestionDossierTable.tsx), [`ArchivedDossiersTable.tsx`](projet07-frontend-auto-ecole-b/src/modules/cnepc/tables/ArchivedDossiersTable.tsx) et [`CandidatsTable.tsx`](projet07-frontend-auto-ecole-b/src/modules/cnepc/tables/CandidatsTable.tsx), l'action « Modifier » / « Modifier dossier » est grisée (`disabled={!isAdmin}`) et bloquée dans le handler pour tout rôle non administrateur (`isAdminRole` élargi à `admin`, `superadmin`, `super_admin` dans [`roleHelpers.ts`](projet07-frontend-auto-ecole-b/src/modules/reception/utils/roleHelpers.ts)).
+
+---
+
+### [2026-12-09] - Optimisations Performances "Piste A" (Caches Redis Workflow/Schéma, Déduplication SQL, PDO Persistant & Frontend)
+
+* **Composants/Projets concernés :** `projet04-backend-permis-conduire` & `projet07-frontend-auto-ecole-b`
+  * **Diagnostic initial (mesures live vers Supabase `eu-north-1`) :**
+    * Latence réseau de base mesurée : `~609 ms` par requête SQL (`SELECT 1`), `~2 349 ms` sur connexion froide, `~12 338,6 ms` (**14 requêtes SQL**) sur `WorkflowService::getWorkflowState()`, et `~2 025,8 ms` (**3 requêtes SQL**) sur `CircuitController::show()`.
+    * 4 requêtes de schéma (`pg_class` / `pg_attribute`) partaient à chaque appel de `getWorkflowState()`, les contrôleurs de transitions/étapes ne partageaient pas de cache Redis pour les graphes de circuits/sous-circuits/tarifs, et `CircuitDetailPage.tsx` rechargeait les 6 endpoints après chaque édition.
+  * **Optimisations appliquées :**
+    1. **Cache schéma sécurisé (`PaiementHistoriqueService.php`, `DossierCreationService.php`) :** Mémorisation statique + Redis des sondes `Schema::hasTable` / `Schema::hasColumn` sur PostgreSQL (désactivée automatiquement sur driver `sqlite` pour préserver les tests en mémoire). Supprime 4 requêtes système (~3,2 s).
+    2. **Cache Redis structures Workflow & RBAC (`WorkflowService.php`, `CircuitController.php`, `StatutController.php`, `Utilisateur.php`) :**
+       * Mise en cache taggée `circuits` / `referentiels` / `role_has_permissions` pour `loadCircuitFull()`, candidats principaux `resolveCircuitForDossier()`, carte des sous-circuits `loadSousCircuitsMap()`, tarifs `loadSousCircuitTariffs()`, `CircuitController::show()` et `Utilisateur::canBypassWorkflow()`.
+       * Création du trait [`FlushesCacheTags.php`](projet04-backend-permis-conduire/app/Models/Concerns/FlushesCacheTags.php) appliqué aux modèles `Circuit`, `Etape`, `Transition`, `Statut`, `Referentiel` et `RoleHasPermission` pour invalider automatiquement les tags Redis sur toute écriture Eloquent.
+    3. **Déduplication intra-requête (`WorkflowService::getWorkflowState`) :** Mémo `requestEvalMemo` évitant de ré-interroger `paiements`, `documents` et `resultats` entre `$currentCheck` et chaque transition sortante.
+    4. **Connexions PDO persistantes (`config/database.php`) :** Ajout de `PDO::ATTR_PERSISTENT => true` configurable via `DB_PERSISTENT` (défaut `true`) sur la connexion `pgsql` (session pooler port `5432`).
+    5. **Refetch ciblé frontend (`CircuitDetailPage.tsx`) :** Chargement unique de `statuts`, `typeDocuments` et `roles` au montage (`fetchStaticRefs`) ; les ajouts/modifications/suppressions d'étapes ou transitions ne rechargent plus que `circuit`, `etapes` et `transitions` (`fetchCircuitData`).
+  * **Mesures de Performances Réelles (Backend à chaud avec Redis) :**
+    | Opération | Avant Piste A | Après Piste A | Gain |
+    | :--- | :--- | :--- | :--- |
+    | `WorkflowService::getWorkflowState()` | `12 338,6 ms` (**14 SQL**) | **`1 038,8 ms`** (**2 SQL**) | **-91,6 % (~12× plus rapide)** |
+    | `CircuitController::show()` | `2 025,8 ms` (**3 SQL**) | **`4,1 ms`** (**0 SQL**) | **-99,8 % (~500× plus rapide)** |
 
 ---
 

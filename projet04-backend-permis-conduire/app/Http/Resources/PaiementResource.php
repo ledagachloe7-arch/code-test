@@ -11,9 +11,11 @@ class PaiementResource extends JsonResource
     {
         return [
             'id' => $this->id,
+            'dossier_id' => $this->dossier_id,
             'montant' => $this->montant,
             'code_paiement' => $this->code_paiement,
             'reference_paiement' => $this->reference_paiement,
+            'statut' => $this->statut,
 
             'nom_complet' => trim($this->prenom . ' ' . $this->nom),
 

@@ -17,7 +17,7 @@ export const normalizeRole = (role: string): string => {
 export const isAdminRole = (userRole: string | null | undefined): boolean => {
   if (!userRole) return false;
   const raw = userRole.toLowerCase().replace(/^role_/, '').trim();
-  return raw === 'admin' || raw === 'superadmin';
+  return raw === 'admin' || raw === 'superadmin' || raw === 'super_admin';
 };
 
 /**

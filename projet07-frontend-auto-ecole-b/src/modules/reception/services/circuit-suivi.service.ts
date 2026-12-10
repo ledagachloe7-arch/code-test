@@ -162,10 +162,19 @@ class CircuitSuiviService {
       }
 
       const circuits = await CircuitSuiviService.getCircuits(nomEntite);
-      // Comparaison case-insensitive selon la documentation
-      const circuit = circuits.find(c => 
-        c.nom_entite?.toUpperCase() === nomEntite.toUpperCase()
-      ) || null;
+      const normKey = (v?: string) => (v || '').trim().replace(/[\s_'-]+/g, '').toUpperCase();
+      const targetKey = normKey(nomEntite);
+      const aliasKeys =
+        targetKey === 'FICHEENREGISTREMENT' || targetKey === 'FICHEENREGISTRMENT'
+          ? [targetKey, 'DUPLICATAFICHEENREGISTREMENT']
+          : targetKey === 'DUPLICATAFICHEENREGISTREMENT'
+            ? [targetKey, 'FICHEENREGISTREMENT']
+            : [targetKey];
+
+      const circuit =
+        circuits.find((c) => normKey(c.nom_entite) === targetKey) ||
+        circuits.find((c) => aliasKeys.includes(normKey(c.nom_entite))) ||
+        null;
       
       // Charger les étapes si elles ne sont pas présentes
       if (circuit && circuit.id && (!circuit.etapes || circuit.etapes.length === 0)) {
@@ -363,102 +372,157 @@ class CircuitSuiviService {
   }
 
   /**
-   * Transmet une étape vers l'étape suivante
-   * Suit la logique de CIRCUIT_SUIVI_SERVICE.md
-   * Utilise la même méthode d'appel API que circuit.service.ts
+   * Récupère l'état complet du workflow d'un dossier depuis le serveur.
+   */
+  static async getDossierWorkflowState(dossierId: string): Promise<any> {
+    const res = await axiosClient.get(`${CircuitSuiviService.dossiersUrl}/${dossierId}/workflow-state`);
+    return res.data?.data ?? res.data;
+  }
+
+  /**
+   * Exécute une transition serveur sur un dossier (avec validation RBAC et prérequis côté backend).
+   */
+  static async integrerSousCircuits(
+    dossierId: string,
+    payload: { sous_circuit_ids: string[]; commentaire?: string }
+  ): Promise<any> {
+    const res = await axiosClient.post(
+      `${CircuitSuiviService.dossiersUrl}/${dossierId}/workflow/sous-circuits/integrer`,
+      payload
+    );
+    return res.data;
+  }
+
+  static async executerMiseAJour(
+    dossierId: string,
+    payload: {
+      nom?: string;
+      prenom?: string;
+      date_naissance?: string;
+      lieu_naissance?: string;
+      nationalite?: string;
+      piece_justificative_document_id?: string;
+      commentaire?: string;
+      advance?: boolean;
+    }
+  ): Promise<any> {
+    const res = await axiosClient.post(
+      `${CircuitSuiviService.dossiersUrl}/${dossierId}/workflow/mise-a-jour`,
+      payload
+    );
+    return res.data;
+  }
+
+  static async executerRenouvellement(
+    dossierId: string,
+    payload: {
+      categories?: string[];
+      date_renouvellement?: string;
+      commentaire?: string;
+      advance?: boolean;
+    }
+  ): Promise<any> {
+    const res = await axiosClient.post(
+      `${CircuitSuiviService.dossiersUrl}/${dossierId}/workflow/renouvellement`,
+      payload
+    );
+    return res.data;
+  }
+
+  static async executeDossierTransition(
+    dossierId: string,
+    payload: {
+      transition_id?: string;
+      target_etape_id?: string;
+      commentaire?: string;
+      bypass_payment?: boolean;
+      force_bypass?: boolean;
+    } = {}
+  ): Promise<any> {
+    const res = await axiosClient.post(
+      `${CircuitSuiviService.dossiersUrl}/${dossierId}/workflow/transitions`,
+      payload
+    );
+    return res.data;
+  }
+
+  /**
+   * Finalise l'étape finale et transfère atomiquement vers la CNEDDT (DOSSIER ENVOYER uniquement si succès CNEDDT).
+   */
+  static async finalizeAndSendToCneddt(
+    dossierId: string,
+    payload: {
+      type_demande_id?: string;
+      email?: string;
+      commentaire?: string;
+      bypass_payment?: boolean;
+      force_bypass?: boolean;
+    } = {}
+  ): Promise<any> {
+    const res = await axiosClient.post(
+      `${CircuitSuiviService.dossiersUrl}/${dossierId}/workflow/finaliser-cneddt`,
+      payload,
+      { timeout: 60000 }
+    );
+    return res.data;
+  }
+
+  /**
+   * Contournement administrateur (rôle habilité workflow.bypass) : change directement le statut ou l'étape.
+   */
+  static async overrideDossierWorkflow(
+    dossierId: string,
+    payload: {
+      target_etape_id?: string;
+      statut_id?: string;
+      statut?: string;
+      commentaire?: string;
+    }
+  ): Promise<any> {
+    const res = await axiosClient.post(
+      `${CircuitSuiviService.dossiersUrl}/${dossierId}/workflow/override`,
+      payload
+    );
+    return res.data;
+  }
+
+  /**
+   * Transmet une étape vers l'étape suivante via le moteur de workflow serveur.
    */
   static async transmettreEtape(
-    etapeId: string,
-    circuitId: string,
+    _etapeId: string,
+    _circuitId: string,
     dossierId?: string
   ): Promise<TransmettreEtapeResponse> {
+    if (!dossierId) {
+      throw new Error('Identifiant du dossier requis pour exécuter une transition.');
+    }
     try {
-      console.log('📤 Transmission d\'une étape...');
-      
-      const payload: TransmettreEtapePayload = {
-        etape_id: etapeId,
-        circuit_id: circuitId
+      const data = await CircuitSuiviService.executeDossierTransition(dossierId, {});
+      return {
+        success: true,
+        message: data?.message || 'Étape transmise avec succès',
+        data: data?.data ?? data
       };
-      
-      if (dossierId) {
-        payload.dossier_id = dossierId;
-      }
-      
-      // Backend attend PUT (POST renvoie 405 Method Not Allowed)
-      const res = await axiosClient.put<TransmettreEtapeResponse>(
-        `${CircuitSuiviService.etapesUrl}/transmettre`,
-        payload
-      );
-      
-      // Gérer les différents formats de réponse
-      let result: TransmettreEtapeResponse;
-      
-      if (res.data && typeof res.data === 'object' && 'success' in res.data) {
-        result = res.data as TransmettreEtapeResponse;
-      } else {
-        // Format par défaut si la réponse n'a pas le format attendu
-        result = {
-          success: true,
-          message: 'Étape transmise avec succès',
-          data: res.data
-        };
-      }
-      
-      console.log('✅ Étape transmise avec succès:', result.message);
-      return result;
     } catch (error: any) {
-      console.error('❌ Erreur lors de la transmission de l\'étape:', error);
-      const errorMessage = error.response?.data?.message || error.message || 'Erreur inconnue';
-      throw new Error(`Erreur lors de la transmission de l'étape: ${errorMessage}`);
+      const apiMsg = error.response?.data?.message || error.message || 'Erreur inconnue';
+      throw new Error(apiMsg);
     }
   }
 
   /**
-   * Met à jour le statut d'un dossier.
-   * L'API dossier attend "statut": "string" (libellé du statut).
-   * @param dossierId - ID du dossier
-   * @param statut - Libellé du statut (string), ex. "Completion de dossier - Complété". Si options.asStatutId est true, envoie { statut_id } à la place.
+   * Met à jour le statut d'un dossier via contournement autorisé (rôle bypass).
    */
-  static async updateDossierStatut(dossierId: string, statut: string, options?: { asStatutId?: boolean }): Promise<Dossier> {
+  static async updateDossierStatut(dossierId: string, statut: string, options?: { asStatutId?: boolean; commentaire?: string }): Promise<Dossier> {
     try {
-      console.log('📤 Mise à jour du statut du dossier...', options?.asStatutId ? '(statut_id)' : '(statut)');
-      
-      const payload = options?.asStatutId ? { statut_id: statut } : { statut };
-      const res = await axiosClient.patch<Dossier>(
-        `${CircuitSuiviService.dossiersUrl}/${dossierId}`,
-        payload
-      );
-      
-      // Gérer les différents formats de réponse
-      let dossier: Dossier | null = null;
-      
-      if (res.data && 'id' in res.data) {
-        dossier = res.data as Dossier;
-      } else if (res.data && typeof res.data === 'object' && 'data' in res.data && (res.data as any).data && 'id' in (res.data as any).data) {
-        dossier = (res.data as any).data as Dossier;
-      } else if (res.data && typeof res.data === 'object' && 'success' in res.data && (res.data as any).data && 'id' in (res.data as any).data) {
-        dossier = (res.data as any).data as Dossier;
-      }
-      
-      if (!dossier) {
-        throw new Error('Format de réponse inattendu lors de la mise à jour du statut');
-      }
-      
-      console.log('✅ Statut mis à jour avec succès:', dossier.statut);
-      return dossier;
+      const payload = options?.asStatutId
+        ? { statut_id: statut, commentaire: options.commentaire }
+        : { statut, commentaire: options?.commentaire };
+      const res = await CircuitSuiviService.overrideDossierWorkflow(dossierId, payload);
+      return (res?.data ?? res) as Dossier;
     } catch (error: any) {
-      console.error('❌ Erreur lors de la mise à jour du statut:', error);
-      
-      // Gérer les erreurs de validation
-      if (error.response?.data?.errors) {
-        const validationErrors = Object.entries(error.response.data.errors)
-          .map(([field, messages]: [string, any]) => `${field}: ${Array.isArray(messages) ? messages.join(', ') : messages}`)
-          .join('; ');
-        throw new Error(`Erreur de validation: ${validationErrors}`);
-      }
-      
-      const errorMessage = error.response?.data?.message || error.message || 'Erreur inconnue';
-      throw new Error(`Erreur lors de la mise à jour du statut: ${errorMessage}`);
+      const errorMessage = error.response?.data?.message || error.message || 'Modification directe de statut refusée.';
+      throw new Error(errorMessage);
     }
   }
 
@@ -682,6 +746,13 @@ export const circuitSuiviService = {
   getEtapesByCircuitId: CircuitSuiviService.getEtapesByCircuitId,
   getDossiersByTypeDemande: CircuitSuiviService.getDossiersByTypeDemande,
   createDossier: CircuitSuiviService.createDossier,
+  getDossierWorkflowState: CircuitSuiviService.getDossierWorkflowState,
+  integrerSousCircuits: CircuitSuiviService.integrerSousCircuits,
+  executerMiseAJour: CircuitSuiviService.executerMiseAJour,
+  executerRenouvellement: CircuitSuiviService.executerRenouvellement,
+  executeDossierTransition: CircuitSuiviService.executeDossierTransition,
+  finalizeAndSendToCneddt: CircuitSuiviService.finalizeAndSendToCneddt,
+  overrideDossierWorkflow: CircuitSuiviService.overrideDossierWorkflow,
   transmettreEtape: CircuitSuiviService.transmettreEtape,
   updateDossierStatut: CircuitSuiviService.updateDossierStatut,
   getDocumentsByDossier: CircuitSuiviService.getDocumentsByDossier,

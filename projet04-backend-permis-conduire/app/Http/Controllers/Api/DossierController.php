@@ -39,7 +39,9 @@ use Illuminate\Support\Facades\Mail;
 use App\Models\TypeDemande;
 use App\Jobs\SendAirtelSmsJob;
 use App\Services\AirtelSmsService;
-use App\Services\{MinioService, PaiementService, PaiementHistoriqueService, ChangePermisService};
+use App\Services\{MinioService, PaiementService, PaiementHistoriqueService, ChangePermisService, DossierCreationService, WorkflowService};
+use App\Exceptions\DossierHttpException;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\Response;
 use Illuminate\Support\Facades\Auth;
 use Dedoc\Scramble\Attributes\Endpoint;
@@ -73,18 +75,24 @@ class DossierController extends Controller
     protected $paynalaService;
     protected WebSocketService $webSocketService;
     protected ChangePermisService $changePermisService;
+    protected DossierCreationService $dossierCreationService;
+    protected WorkflowService $workflowService;
     public function __construct(
         PaiementService $paynalaService,
         DossierService $dossierService,
         MinioService $minioService,
         WebSocketService $webSocketService,
-        ChangePermisService $changePermisService
+        ChangePermisService $changePermisService,
+        DossierCreationService $dossierCreationService,
+        WorkflowService $workflowService
     ) {
         $this->dossierService = $dossierService;
         $this->minioService = $minioService;
         $this->paynalaService = $paynalaService;
         $this->webSocketService = $webSocketService;
         $this->changePermisService = $changePermisService;
+        $this->dossierCreationService = $dossierCreationService;
+        $this->workflowService = $workflowService;
     }
 
     /**
@@ -397,7 +405,16 @@ class DossierController extends Controller
             return response()->json($payload, 422);
         }
 
+        $oldStatut = $dossier->statut;
         $dossier->update(['statut' => 'CARTE_DISPONIBLE_AU_CENTRE']);
+        $this->workflowService->recordSystemTransition(
+            $dossier,
+            auth()->user(),
+            $oldStatut,
+            'CARTE_DISPONIBLE_AU_CENTRE',
+            'CARTE_DISPONIBLE_AU_CENTRE',
+            'Notification SMS carte disponible au centre.'
+        );
         Cache::tags(['dossiers'])->flush();
         $dossier->refresh()->load(['candidat.personne', 'autoEcole', 'formation', 'province', 'centre']);
 
@@ -451,7 +468,16 @@ class DossierController extends Controller
             ], 422);
         }
 
+        $oldStatut = $dossier->statut;
         $dossier->update(['statut' => 'CARTE_REMIS_AU_CANDIDAT']);
+        $this->workflowService->recordSystemTransition(
+            $dossier,
+            auth()->user(),
+            $oldStatut,
+            'CARTE_REMIS_AU_CANDIDAT',
+            'CARTE_REMIS_AU_CANDIDAT',
+            'Remise de la carte au candidat confirmée.'
+        );
         Cache::tags(['dossiers'])->flush();
         $dossier->refresh()->load(['candidat.personne', 'autoEcole', 'formation', 'province', 'centre']);
 
@@ -528,6 +554,31 @@ class DossierController extends Controller
     #[ScrambleResponse(201, 'Dossier créé. Retourne success, message et data (DossierResource avec data_categorie si fourni).')]
     #[ScrambleResponse(422, 'Erreur de validation.')]
     #[ScrambleResponse(403, 'Agent avec centre_id : accès refusé.')]
+    /**
+     * Étape 2 serveur : vérifie le permis dans h_permis / h_e_permis / registre_permis
+     * selon les règles métier du type de demande choisi.
+     */
+    #[Endpoint(title: 'Vérifier le permis pour création de dossier', description: 'Interroge h_permis, h_e_permis et registre_permis selon les règles métier du circuit choisi (DUPLICATA / DUPLICATAFICHEENREGISTREMENT).')]
+    #[ScrambleResponse(200, 'Résultat de vérification avec règles applicables, état civil en lecture seule et catégories disponibles.')]
+    #[ScrambleResponse(422, 'Erreur de validation des paramètres.')]
+    public function verifierPermisCreation(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'type_demande_id' => ['required', 'uuid', 'exists:type_demandes,id'],
+            'numero_permis' => ['nullable', 'string', 'max:50'],
+            'nom' => ['nullable', 'string', 'max:100'],
+            'prenom' => ['nullable', 'string', 'max:100'],
+            'date_naissance' => ['nullable', 'date'],
+        ]);
+
+        $result = $this->dossierCreationService->verifyForCreation(
+            $validated['type_demande_id'],
+            $validated
+        );
+
+        return response()->json($result, 200);
+    }
+
     public function store(StoreDossierRequest $request): JsonResponse
     {
         try {
@@ -548,6 +599,9 @@ class DossierController extends Controller
                 $this->applyProvinceIdFromCentre($data, $data['centre_id']);
             }
 
+            // Validation métier serveur + verrouillage depuis h_permis/h_e_permis (DUPLICATA / DUPLICATAFICHEENREGISTREMENT)
+            $data = $this->dossierCreationService->validateAndPreparePayload($data, $user);
+
             $dossier = Dossier::create($data);
 
             // Charger les relations pour la notification
@@ -562,8 +616,11 @@ class DossierController extends Controller
 
             $dossier->numero = $dossier_numero;
 
+            // Initialiser circuit_id, etape_courante_id et journal_transitions
+            $this->workflowService->initializeForNewDossier($dossier, $user);
+
             // Envoyer une notification à l'auto-école
-            $candidatName = $dossier->candidat->personne->nom ?? 'Candidat';
+            $candidatName = $dossier->candidat?->personne?->nom ?? 'Candidat';
             $autoEcole = $dossier->autoEcole;
 
             if ($autoEcole && $autoEcole->responsable && $autoEcole->responsable->utilisateur) {
@@ -583,18 +640,39 @@ class DossierController extends Controller
 
             // Historiser/assurer l'existence du permis dans la table change_permis
             // (idempotent : s'il existe déjà, rien de bloquant).
-            $this->changePermisService->createChangePermis([
-                'numero_permis' => $dossier->numero_permis,
-                'numero_identite' => $dossier->candidat->numero_piece,
-                'nom' => $dossier->candidat->personne->nom,
-                'prenom' => $dossier->candidat->personne->prenom,
-            ]);
+            if (!empty($dossier->numero_permis) && $dossier->candidat && $dossier->candidat->personne) {
+                $this->changePermisService->createChangePermis([
+                    'numero_permis' => $dossier->numero_permis,
+                    'numero_identite' => $dossier->candidat->numero_piece,
+                    'nom' => $dossier->candidat->personne->nom,
+                    'prenom' => $dossier->candidat->personne->prenom,
+                ]);
+            }
 
             return response()->json([
                 'success' => true,
                 'message' => 'Dossier créé avec succès.',
-                'data' => new DossierResource($dossier->load(['candidat.personne', 'autoEcole', 'formation', 'typeDemande', 'referentiel', 'province', 'centre']))
+                'data' => new DossierResource($dossier->load(['candidat.personne', 'autoEcole', 'formation', 'typeDemande', 'circuit.etapes.statut', 'etapeCourante.statut', 'referentiel', 'province', 'centre']))
             ], 201);
+        } catch (DossierHttpException $e) {
+            DB::rollBack();
+
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+                'errors' => $e->errors(),
+            ], $e->statusCode());
+        } catch (ValidationException $e) {
+            DB::rollBack();
+
+            $errors = $e->errors();
+            $firstMessage = collect($errors)->flatten()->first() ?: 'Les données fournies ne sont pas valides.';
+
+            return response()->json([
+                'success' => false,
+                'message' => $firstMessage,
+                'errors' => $errors,
+            ], 422);
         } catch (Exception $e) {
             DB::rollBack();
 
@@ -627,12 +705,20 @@ class DossierController extends Controller
     {
         try {
             $dossier = Cache::tags(['dossiers'])->remember("dossiers:id:{$id}", 600, function () use ($id) {
-                return Dossier::with(['candidat.personne', 'autoEcole', 'formation', 'documents', 'province', 'centre', 'openedByUser.personne'])->findOrFail($id);
+                return Dossier::with(['candidat.personne', 'autoEcole', 'formation', 'typeDemande', 'circuit.etapes.statut', 'etapeCourante.statut', 'documents', 'province', 'centre', 'openedByUser.personne'])->findOrFail($id);
             });
 
             $forbidden = CentreScopeHelper::ensureAgentCanAccessDossier($dossier);
             if ($forbidden) {
                 return $forbidden;
+            }
+
+            if (!$dossier->circuit_id && $dossier->type_demande_id) {
+                $resolved = $this->workflowService->resolveCircuitForDossier($dossier, true);
+                if ($resolved) {
+                    $dossier->load(['circuit.etapes.statut', 'etapeCourante.statut']);
+                    Cache::tags(['dossiers'])->flush();
+                }
             }
 
             return response()->json([
@@ -695,11 +781,32 @@ class DossierController extends Controller
                 $validated['province_id'] = null;
             }
 
-            if ($dossier->statut === 'RETOUR_CNEDDT_POUR_MODIFICATION') {
+            $oldStatut = $dossier->statut;
+            if ($oldStatut === 'RETOUR_CNEDDT_POUR_MODIFICATION') {
                 $validated['statut'] = Dossier::STATUT_ENVOI_A_LA_BIOMETRIE;
             }
 
             $dossier->update($validated);
+
+            if ($oldStatut === 'RETOUR_CNEDDT_POUR_MODIFICATION') {
+                $this->workflowService->recordSystemTransition(
+                    $dossier,
+                    auth()->user(),
+                    $oldStatut,
+                    Dossier::STATUT_ENVOI_A_LA_BIOMETRIE,
+                    'RETOUR_CNEDDT_MODIFICATION',
+                    'Modification après retour CNEDDT -> ENVOI À LA BIOMETRIE.'
+                );
+            } elseif (array_key_exists('statut', $validated) && $validated['statut'] !== $oldStatut) {
+                $this->workflowService->recordSystemTransition(
+                    $dossier,
+                    auth()->user(),
+                    $oldStatut,
+                    (string) $validated['statut'],
+                    'BYPASS_ADMIN',
+                    'Changement direct de statut via mise à jour dossier (rôle habilité).'
+                );
+            }
 
             DB::commit();
             Cache::tags(['dossiers'])->flush();
@@ -887,8 +994,8 @@ class DossierController extends Controller
                     'node_id_alfresco' => $minioResult['path'],
                 ]);
 
-                // Mettre à jour la date de modification du dossier
-                $dossier->update(['date_modification' => now()]);
+                // Mettre à jour l'horodatage de modification du dossier
+                $dossier->touch();
 
                 // Envoyer des notifications
                 $candidatName = $dossier->candidat->personne->nom ?? 'Candidat';
@@ -905,7 +1012,7 @@ class DossierController extends Controller
                 Log::info('Document uploadé', [
                     'document_id' => $document->id,
                     'dossier_id' => $dossier->id,
-                    'nom_fichier' => $fileName
+                    'nom_fichier' => $file->getClientOriginalName()
                 ]);
 
                 return response()->json([
@@ -993,12 +1100,21 @@ class DossierController extends Controller
                 }
             }
 
+            $oldStatut = $dossier->statut;
             // Mettre à jour le dossier
             $dossier->update([
                 'statut' => $request->statut,
-                'date_modification' => now(),
                 'commentaires' => $request->commentaires,
             ]);
+
+            $this->workflowService->recordSystemTransition(
+                $dossier,
+                auth()->user(),
+                $oldStatut,
+                (string) $request->statut,
+                'VALIDATION_AUTO_ECOLE',
+                is_string($request->commentaires) ? $request->commentaires : 'Validation/rejet du dossier.'
+            );
 
             // Envoyer des notifications
             $candidatName = $dossier->candidat->personne->nom ?? 'Candidat';
@@ -1113,8 +1229,8 @@ class DossierController extends Controller
                 'commentaires' => $request->commentaires,
             ]);
 
-            // Mettre à jour la date de modification du dossier
-            $document->dossier->update(['date_modification' => now()]);
+            // Mettre à jour l'horodatage de modification du dossier
+            $document->dossier->touch();
 
             // Envoyer des notifications
             $candidatName = $document->dossier->candidat->personne->nom ?? 'Candidat';
@@ -1270,13 +1386,63 @@ class DossierController extends Controller
             ], 422);
         }
 
-        // Dédupliquer par (dossier_id, type_demande_id) pour éviter les envois en double
+        $singleEmailOverride = $request->filled('email')
+            ? $request->email
+            : ($request->filled('personne_email') ? $request->personne_email : $request->input('candidat_email'));
+
+        $batch = $this->processCneddtBatch(
+            $items,
+            $singleEmailOverride,
+            auth()->user(),
+            null,
+            $request->boolean('bypass_payment'),
+            $request->boolean('force_bypass')
+        );
+
+        if (($batch['total'] ?? 0) === 0) {
+            $skipped = $batch['skipped'] ?? [];
+            $paymentErrors = array_values(array_filter(
+                $skipped,
+                fn (array $s) => ($s['http_status'] ?? null) === 420
+            ));
+            if ($paymentErrors !== [] && count($paymentErrors) === count($skipped)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => (string) ($paymentErrors[0]['reason'] ?? 'Paiement requis avant envoi CNEDDT.'),
+                    'skipped' => $skipped,
+                ], 420);
+            }
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Aucun dossier éligible au transfert.',
+                'skipped' => $skipped,
+            ], 422);
+        }
+
+        return response()->json($batch, 200);
+    }
+
+    /**
+     * Exécute le transfert CNEDDT (unitaire ou en masse) et synchronise le workflow
+     * (statut = DOSSIER ENVOYER, etape_courante_id finale, journal_transitions, SMS) uniquement sur succès CNEDDT.
+     *
+     * @param  list<array{dossier_id: string, type_demande_id: string}>  $items
+     * @return array<string, mixed>
+     */
+    public function processCneddtBatch(
+        array $items,
+        ?string $singleEmailOverride = null,
+        ?Utilisateur $actor = null,
+        ?string $commentaire = null,
+        bool $bypassPayment = false,
+        bool $forceBypass = false
+    ): array {
         $items = collect($items)->unique(fn($i) => $i['dossier_id'] . '|' . $i['type_demande_id'])->values()->all();
 
         $dossierIds = array_unique(array_column($items, 'dossier_id'));
         $typeDemandeIds = array_unique(array_column($items, 'type_demande_id'));
 
-        // 1 requête : types de demande avant chargement dossier (relations conditionnelles)
         $typeDemandeNamesById = TypeDemande::whereIn('id', $typeDemandeIds)->pluck('name', 'id');
 
         $nouveauPermisDossierIds = [];
@@ -1287,7 +1453,6 @@ class DossierController extends Controller
         }
         $nouveauPermisDossierIds = array_unique($nouveauPermisDossierIds);
 
-        // 1 requête : relations communes ; auto-école / formation uniquement pour NOUVEAUPERMIS
         $dossiersById = Dossier::with(['candidat.personne.utilisateur', 'referentiel'])
             ->whereIn('id', $dossierIds)
             ->get()
@@ -1308,7 +1473,12 @@ class DossierController extends Controller
 
         $toSend = [];
         $skipped = [];
-        $singleEmailOverride = $request->filled('email') ? $request->email : ($request->filled('personne_email') ? $request->personne_email : $request->input('candidat_email'));
+        $workflowService = app(WorkflowService::class);
+        $paiementHistorique = app(PaiementHistoriqueService::class);
+        $canBypassPayment = $actor instanceof Utilisateur && (
+            ($forceBypass && $actor->canBypassWorkflow())
+            || ($bypassPayment && $workflowService->userCanBypassPayment($actor))
+        );
 
         foreach ($items as $item) {
             $dossierId = $item['dossier_id'];
@@ -1326,24 +1496,41 @@ class DossierController extends Controller
                 continue;
             }
 
+            if ($canBypassPayment) {
+                if (! $paiementHistorique->isDossierPaid($dossier)) {
+                    $facture = $workflowService->calculerFacture($dossier);
+                    $paiementHistorique->enregistrerBypassPaiement($dossier, (float) ($facture['total_montant'] ?? 0));
+                }
+            } else {
+                $verif = $paiementHistorique->verifierPaiementPourEnvoiCneddt($dossier);
+                if (! ($verif['valid'] ?? false)) {
+                    $skipped[] = [
+                        'dossier_id' => $dossierId,
+                        'reason' => (string) ($verif['reason'] ?? 'Paiement non vérifié pour ce dossier.'),
+                        'http_status' => 420,
+                    ];
+                    continue;
+                }
+            }
+
             $payload = $this->buildPayloadForTransfert($dossier, $typeDemandeId, $typeDemandeNamesById);
             if ($payload === null) {
                 $skipped[] = ['dossier_id' => $dossierId, 'reason' => 'Impossible de construire le payload (données manquantes).'];
                 continue;
             }
 
-            $email = $singleEmailOverride ?? $dossier->candidat?->personne?->email;
-            $this->queueBiometrieEmailForDossier($dossier, $email);
-
             $toSend[] = ['dossier_id' => $dossierId, 'payload' => $payload];
         }
 
         if (empty($toSend)) {
-            return response()->json([
+            return [
                 'success' => false,
                 'message' => 'Aucun dossier éligible au transfert.',
+                'total' => 0,
+                'sent_count' => 0,
                 'skipped' => $skipped,
-            ], 422);
+                'results' => [],
+            ];
         }
 
         $results = $this->dossierService->sendManyToCneddt($toSend);
@@ -1359,7 +1546,6 @@ class DossierController extends Controller
             $message .= ' ' . count($skipped) . ' dossier(s) ignoré(s) (accès ou données).';
         }
 
-        // Transfert réussi (HTTP 2xx) : statut aligné + SMS candidat (file).
         foreach ($results as $r) {
             if (($r['result']['success'] ?? false) !== true) {
                 continue;
@@ -1373,7 +1559,18 @@ class DossierController extends Controller
             if ($forbidden) {
                 continue;
             }
-            Dossier::where('id', $dossierId)->update(['statut' => Dossier::STATUT_DOSSIER_ENVOYER]);
+
+            $this->workflowService->markSentToCneddt($dossier, $actor, $commentaire, 'CNEDDT_TRANSFER');
+
+            $email = $singleEmailOverride ?? $dossier->candidat?->personne?->email;
+            try {
+                $this->queueBiometrieEmailForDossier($dossier, $email);
+            } catch (\Throwable $mailErr) {
+                Log::warning('[MAIL] Transfert CNEDDT : échec mise en file email biométrie', [
+                    'dossier_id' => $dossierId,
+                    'error' => $mailErr->getMessage(),
+                ]);
+            }
 
             $dataCneddt = $r['result']['data'] ?? [];
             $shortcode = DossierService::cneddtCashierShortCodeFromResponse(is_array($dataCneddt) ? $dataCneddt : null);
@@ -1398,14 +1595,14 @@ class DossierController extends Controller
             Cache::tags(['dossiers'])->flush();
         }
 
-        return response()->json([
+        return [
             'success' => $successCount > 0,
             'message' => $message,
             'total' => $total,
             'sent_count' => $successCount,
             'skipped' => $skipped,
             'results' => $results,
-        ], 200);
+        ];
     }
 
     /**

@@ -62,7 +62,8 @@ export function permisClasseTokenFromClasseField(classe: string): string {
   if (compact.startsWith('BE')) return 'BE';
   if (compact.startsWith('CE') || compact.startsWith('EC')) return 'CE';
   const c0 = compact.charAt(0);
-  if (/[BCDEG]/.test(c0)) return c0;
+  if (compact.startsWith('A1')) return 'A1';
+  if (/[A-G]/.test(c0)) return c0;
   return compact.slice(0, 2);
 }
 
@@ -97,7 +98,10 @@ export function findReferentielForPermisClasse(
       if (/\bC\b/.test(text) && text.length < 48) return 35;
       return 0;
     }
-    if (/^[BDEG]$/i.test(L)) {
+    if (token === 'A1') {
+      return /\bA1\b|PERMIS\s*A1|CAT\.?\s*A1|TYPE\s*A1/i.test(text) ? 100 : 0;
+    }
+    if (/^[ABDEFG]$/i.test(L)) {
       if (
         new RegExp(
           `\\bPERMIS\\s*${L}\\b|\\bCAT(?:E|É)?GORIE\\s*${L}\\b|\\bCLASSE\\s*${L}\\b|\\bTYPE\\s*${L}\\b`,
@@ -154,7 +158,9 @@ export const validateNumeroPermisFormat = (numPermis: string): boolean => {
   // Format OP: PERM-XXXXXX ou PERMXXXXXX (lettres et chiffres acceptés après PERM)
   const opPattern = /^PERM-?([A-Z0-9]+)$/i;
   
-  return standardPattern.test(numPermis) || opPattern.test(numPermis);
+  const fichePattern = /^\d{5}X\d{5}$/i;
+  const compact = (numPermis || '').replace(/-/g, '').trim();
+  return standardPattern.test(numPermis) || opPattern.test(numPermis) || fichePattern.test(compact);
 };
 
 /**
@@ -172,7 +178,8 @@ export const extractCategorieFromNumeroPermis = (numPermis: string): string => {
   // Format standard: AAAA-P-C-NNNNN
   const parts = numPermis.split('-');
   if (parts.length >= 3) {
-    return parts[2].toUpperCase();
+    const cat = parts[2].toUpperCase();
+    return cat === 'X' ? '' : cat;
   }
   return '';
 };
@@ -200,7 +207,8 @@ export const checkIsFicheEnregistre = (typeDemandeName: string): boolean => {
     .replace(/['\u2019]/g, '')
     .replace(/[-_.]/g, '')
     .toUpperCase();
-  if (normalized === 'FICHEENREGISTREMENT' || normalized === 'FICHEENREGISTRMENT') return true;
+  if (normalized === 'FICHEENREGISTREMENT' || normalized === 'FICHEENREGISTRMENT' || normalized === 'DUPLICATAFICHEENREGISTREMENT') return true;
+  if (/FICHE.*ENREGISTR/i.test(normalized)) return true;
   if (/^FICHE.*ENREGISTR/i.test(normalized)) return true;
   if (normalized.startsWith('FICHE') && normalized.includes('ENREG')) return true;
   const nameLower = typeDemandeName.toLowerCase();
@@ -213,8 +221,15 @@ export const checkIsFicheEnregistre = (typeDemandeName: string): boolean => {
 /**
  * Vérifie si un type de demande est un "duplicata"
  */
+export const isFicheEnregistrementNumeroFormat = (num: string): boolean =>
+  /^\d{5}X\d{5}$/i.test(normalizeNumeroPermis(num));
+
+export const containsPermisLetterX = (num: string): boolean =>
+  /X/i.test(normalizeNumeroPermis(num));
+
 export const checkIsDuplicata = (typeDemandeName: string): boolean => {
   const nameLower = typeDemandeName.toLowerCase();
+  if (checkIsFicheEnregistre(typeDemandeName)) return false;
   return nameLower.includes('duplicata') || nameLower.includes('duplicate');
 };
 

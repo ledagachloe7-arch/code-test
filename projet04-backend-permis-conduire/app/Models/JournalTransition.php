@@ -15,55 +15,67 @@ class JournalTransition extends Model
     protected $fillable = [
         'transition_id',
         'circuit_id',
+        'model_type',
+        'model_id',
         'transition_code',
         'circuit_libelle',
         'date_heure',
         'auteur',
+        'utilisateur_id',
         'transition_libelle',
-        'commentaire',     // le commentaire qui est fait au moment de la transition, au moment du call HTTP (controller), récupérer le commentaire et l'insérer dans ce champ
-        'resultat',       // SUCCES | ECHEC
-        'statut_depart', // on rentre dans la transition-> on se rend dans l'étape source, on récupere le champ statut_libelle
-        'statut_cible', // on rentre dans la transition-> on se rend dans l'étape cible, on récupere le champ statut_libelle
+        'commentaire',
+        'resultat',
+        'action_type',
+        'statut_depart',
+        'etape_source_id',
+        'statut_cible',
+        'etape_cible_id',
     ];
 
     protected $casts = [
         'date_heure' => 'datetime',
-        'resultat' => ResultatTransition::class 
+        'resultat' => ResultatTransition::class,
     ];
 
-    public function transition():BelongsTo
+    public function transition(): BelongsTo
     {
         return $this->belongsTo(Transition::class);
     }
 
-    public function circuit():BelongsTo
+    public function circuit(): BelongsTo
     {
         return $this->belongsTo(Circuit::class);
     }
 
-    /* 
-    *   Récupère le libelle du Circuit correspondant,
-    *   et met à jour automatiquement circuit_libelle avant l’enregistrement 
+    public function utilisateur(): BelongsTo
+    {
+        return $this->belongsTo(Utilisateur::class, 'utilisateur_id');
+    }
+
+    /*
+    *   Récupère le libelle du Circuit et des Étapes associées si fournis.
     */
     protected static function booted()
     {
         static::saving(function ($journalTransition) {
-            if ($journalTransition->circuit_id) {
+            if ($journalTransition->circuit_id && empty($journalTransition->circuit_libelle)) {
                 $circuit = Circuit::find($journalTransition->circuit_id);
-                $journalTransition->circuit_libelle = $circuit?->libelle; // null-safe
+                $journalTransition->circuit_libelle = $circuit?->libelle;
             }
 
-            /* Remplissage du statut de depart , du statut cible et de la transition*/
             if ($journalTransition->transition_id) {
                 $transition = Transition::find($journalTransition->transition_id);
-                $etape_source = Etape::find($transition->source_etape_id);
-                $etape_cible = Etape::find($transition->cible_etape_id);
-                $journalTransition->transition_libelle = $transition?->libelle; // null-safe
-                $journalTransition->statut_depart = $etape_source?->statut_libelle; // null-safe
-                $journalTransition->statut_cible = $etape_cible?->statut_libelle; // null-safe
-                $journalTransition->transition_code = $transition?->code; // null-safe
+                if ($transition) {
+                    $etapeSource = Etape::find($transition->source_etape_id);
+                    $etapeCible = Etape::find($transition->cible_etape_id);
+                    $journalTransition->transition_libelle ??= $transition->libelle;
+                    $journalTransition->transition_code ??= $transition->code;
+                    $journalTransition->statut_depart ??= $etapeSource?->statut_libelle;
+                    $journalTransition->statut_cible ??= $etapeCible?->statut_libelle;
+                    $journalTransition->etape_source_id ??= $transition->source_etape_id;
+                    $journalTransition->etape_cible_id ??= $transition->cible_etape_id;
+                }
             }
-
         });
     }
 

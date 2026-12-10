@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Http\Services\CandidatService;
 use App\Notifications\PaiementToDo;
+use App\Services\PaiementHistoriqueService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -16,6 +17,7 @@ class Dossier extends Model
     use HasUuids;
     // Constante pour centraliser le nom du statut
     const STATUS_PENDING = 'EN_ATTENTE';
+    const STATUT_EN_ATTENTE_PAIEMENT = 'EN_ATTENTE_PAIEMENT';
 
     /**
      * Libellé métier exact pour `dossiers.statut` — ne pas le reformuler (espaces, casse, « ENVOYER » sans accent).
@@ -41,7 +43,10 @@ class Dossier extends Model
         'numero',
         'utilisateur_id',
         'type_demande_id',
+        'circuit_id',
+        'etape_courante_id',
         'statut',
+        'workflow_context',
         'commentaires',
         'referenciel_id',
         'date_expiration',
@@ -65,8 +70,11 @@ class Dossier extends Model
 
     protected $casts = [
         'statut' => 'string',
+        'workflow_context' => 'array',
         'commentaires' => 'array',
         'data_categorie' => 'array',
+        'date_creation' => 'datetime',
+        'date_modification' => 'datetime',
         'expired' => 'boolean',
         'expiration_date' => 'date',
         'date_expiration' => 'date',
@@ -151,6 +159,21 @@ class Dossier extends Model
         return $this->belongsTo(TypeDemande::class);
     }
 
+    public function circuit(): BelongsTo
+    {
+        return $this->belongsTo(Circuit::class, 'circuit_id');
+    }
+
+    public function etapeCourante(): BelongsTo
+    {
+        return $this->belongsTo(Etape::class, 'etape_courante_id');
+    }
+
+    public function journalTransitions(): MorphMany
+    {
+        return $this->morphMany(JournalTransition::class, 'model')->orderByDesc('date_heure');
+    }
+
     public function documents(): MorphMany
     {
         return $this->morphMany(Document::class, 'documentable');
@@ -201,6 +224,19 @@ class Dossier extends Model
             ) {
                 $model->code_paiement = app(CandidatService::class)
                     ->generateUniquePaymentCode($model->candidat, $model->getKey());
+            }
+        });
+
+        static::saved(function ($model) {
+            if ($model->statut === 'EN_ATTENTE_PAIEMENT' && ! empty($model->code_paiement)) {
+                try {
+                    app(PaiementHistoriqueService::class)->initialiserPaiementEnAttente($model);
+                } catch (\Throwable $e) {
+                    Log::warning('[Dossier] initialiserPaiementEnAttente failed', [
+                        'dossier_id' => $model->id,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
             }
         });
 

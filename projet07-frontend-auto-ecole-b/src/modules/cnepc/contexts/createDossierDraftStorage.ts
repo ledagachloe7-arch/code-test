@@ -101,6 +101,7 @@ export interface CreateDossierDraftSnapshot {
   candidatTrouveFromPermisOrigine: unknown | null;
   candidatNonTrouveOrigine: boolean;
   dataCategorie: DataCategorieItem[];
+  codificationsOrigine: Record<string, string>;
   identitySearchNomForRefinement: string | null;
   /** Pièce DGDI validée ou contournée (étape numéro de permis) — évite de tout refaire au retour sur l’étape */
   numeroPermisDgdiVerified: boolean;
@@ -116,7 +117,7 @@ export function getEmptyCreateDossierDraftSnapshot(): CreateDossierDraftSnapshot
     isFicheEnregistre: false,
     numeroPermis: '',
     permisFormat: 'standard',
-    permisOrigineFormat: 'standard',
+    permisOrigineFormat: 'op',
     numeroPermisParts: emptyNumeroParts(),
     numeroOriginePermisParts: emptyNumeroParts(),
     availableCategories: [],
@@ -149,6 +150,7 @@ export function getEmptyCreateDossierDraftSnapshot(): CreateDossierDraftSnapshot
     candidatTrouveFromPermisOrigine: null,
     candidatNonTrouveOrigine: false,
     dataCategorie: [],
+    codificationsOrigine: {},
     identitySearchNomForRefinement: null,
     numeroPermisDgdiVerified: false,
     numeroPermisDgdiBypass: false,
@@ -179,6 +181,10 @@ function mergeSnapshot(raw: Partial<CreateDossierDraftSnapshot> | null): CreateD
     lieuExamenData: { ...base.lieuExamenData, ...raw.lieuExamenData },
     availableCategories: Array.isArray(raw.availableCategories) ? raw.availableCategories : base.availableCategories,
     dataCategorie: Array.isArray(raw.dataCategorie) ? raw.dataCategorie : base.dataCategorie,
+    codificationsOrigine:
+      raw.codificationsOrigine && typeof raw.codificationsOrigine === 'object' && !Array.isArray(raw.codificationsOrigine)
+        ? raw.codificationsOrigine
+        : base.codificationsOrigine,
     numeroPermisDgdiVerified: Boolean(raw.numeroPermisDgdiVerified),
     numeroPermisDgdiBypass: Boolean(raw.numeroPermisDgdiBypass),
   };

@@ -2,6 +2,8 @@
 
 namespace App\Http\Requests\Candidat;
 
+use App\Models\Candidat;
+use Carbon\Carbon;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Http\Exceptions\HttpResponseException;
@@ -9,6 +11,11 @@ use Illuminate\Validation\Rule;
 
 class UpdateCandidatRequest extends FormRequest
 {
+    private const IDENTITY_PROTECTED_FIELDS = [
+        'date_naissance',
+        'lieu_naissance',
+        'nationalite',
+    ];
     public function authorize(): bool
     {
         return true;
@@ -28,6 +35,67 @@ class UpdateCandidatRequest extends FormRequest
             'nationalite' => ['sometimes', 'string', 'max:100'],
             'genre' => ['sometimes', 'in:M,F'],
         ];
+    }
+
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator) {
+            $candidatParam = $this->route('candidat');
+            $candidat = $candidatParam instanceof Candidat
+                ? $candidatParam
+                : (is_string($candidatParam) ? Candidat::find($candidatParam) : null);
+
+            if (! $candidat) {
+                return;
+            }
+
+            $dossiers = $candidat->dossiers()->with('circuit')->get();
+            if ($dossiers->isEmpty()) {
+                return;
+            }
+
+            $inMiseAJourSubCircuit = $dossiers->contains(function ($dossier) {
+                $scope = strtoupper((string) (
+                    data_get($dossier->workflow_context, 'active_scope')
+                    ?? $dossier->circuit?->sous_circuit_scope
+                    ?? ''
+                ));
+
+                return $scope === 'MISE_A_JOUR';
+            });
+
+            if ($inMiseAJourSubCircuit) {
+                return;
+            }
+
+            foreach (self::IDENTITY_PROTECTED_FIELDS as $field) {
+                if (! $this->has($field)) {
+                    continue;
+                }
+
+                $current = $candidat->getAttribute($field);
+                $incoming = $this->input($field);
+
+                if ($field === 'date_naissance') {
+                    $normCurrent = $current instanceof Carbon
+                        ? $current->format('Y-m-d')
+                        : ($current ? date('Y-m-d', strtotime((string) $current)) : null);
+                    $normIncoming = ($incoming !== null && $incoming !== '')
+                        ? date('Y-m-d', strtotime((string) $incoming))
+                        : null;
+                    $differs = $normCurrent !== $normIncoming;
+                } else {
+                    $differs = trim((string) ($current ?? '')) !== trim((string) ($incoming ?? ''));
+                }
+
+                if ($differs) {
+                    $validator->errors()->add(
+                        $field,
+                        "La modification du champ d'identité « {$field} » est refusée hors du sous-circuit MISE_A_JOUR."
+                    );
+                }
+            }
+        });
     }
 
     public function messages(): array

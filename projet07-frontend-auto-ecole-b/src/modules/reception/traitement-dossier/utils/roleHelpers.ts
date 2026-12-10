@@ -44,11 +44,20 @@ export const hasFullCircuitPrivileges = (userRole: string | null | undefined): b
  */
 export const isUserAuthorized = (
   userRole: string | null | undefined,
-  etapeRoles?: string[]
+  etapeRoles?: string[],
+  isSousCircuitStep: boolean = false
 ): boolean => {
   // Admin / superadmin / archivage : accès total sans restriction
   if (isAdminRole(userRole)) return true;
   if (isArchivageRole(userRole)) return true;
+
+  // Rôles habilités sur les étapes internes des sous-circuits (enregistreur, archivage)
+  if (isSousCircuitStep && userRole) {
+    const norm = normalizeRole(userRole);
+    if (norm === 'enregistreur' || norm === 'archivage') {
+      return true;
+    }
+  }
 
   // Si aucun rôle n'est spécifié dans l'étape, tous les utilisateurs sont autorisés
   if (!etapeRoles || etapeRoles.length === 0) {

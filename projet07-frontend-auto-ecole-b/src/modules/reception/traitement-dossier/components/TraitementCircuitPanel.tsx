@@ -21,7 +21,8 @@ import {
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { AcademicCapIcon, CheckCircleIcon } from '@heroicons/react/24/outline';
-import { EtapeCircuit } from '../services/circuit-suivi.api';
+import { circuitSuiviService, DossierWorkflowState, EtapeCircuit } from '../services/circuit-suivi.api';
+import { StepViewRegistry } from './views/StepViewRegistry';
 import type { CircuitEtapesCardProps, ValidationDialogState } from '../types/circuit-etapes.types';
 import { useCircuitEtapes } from '../hooks/useCircuitEtapes';
 import { useEtapeCompletion } from '../hooks/useEtapeCompletion';
@@ -146,12 +147,68 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
     });
   }, [documentsFromApi, dossierId, documentPieceMapping]);
 
-  // Hook pour gérer les étapes du circuit
-  const { etapes, loadingEtapes, errorEtapes } = useCircuitEtapes(circuit, loadingCircuit, dossierId);
+  // État serveur Phase 2 (sous-circuits intégrés dynamiquement, facture cumulée, vues par étape)
+  const [workflowState, setWorkflowState] = useState<DossierWorkflowState | null>(null);
+  const [loadingWorkflowState, setLoadingWorkflowState] = useState(false);
 
-  // Étapes visibles : archivage = même logique que admin / superadmin (toutes les étapes autorisées par le circuit)
+  const loadWorkflowState = React.useCallback(async () => {
+    if (!dossierId) {
+      setWorkflowState(null);
+      return;
+    }
+    setLoadingWorkflowState(true);
+    try {
+      const state = await circuitSuiviService.getDossierWorkflowState(dossierId);
+      setWorkflowState(state);
+    } catch {
+      // Fallback gracieux vers le chargement local du circuit
+    } finally {
+      setLoadingWorkflowState(false);
+    }
+  }, [dossierId]);
+
+  useEffect(() => {
+    loadWorkflowState();
+  }, [loadWorkflowState, dossierStatutProp]);
+
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const custom = ev as CustomEvent<{ dossierId?: string }>;
+      if (!custom?.detail?.dossierId || custom.detail.dossierId === dossierId) {
+        loadWorkflowState();
+      }
+    };
+    window.addEventListener('circuitReload', handler);
+    return () => window.removeEventListener('circuitReload', handler);
+  }, [dossierId, loadWorkflowState]);
+
+  // Hook pour gérer les étapes du circuit principal
+  const { etapes: baseEtapes, loadingEtapes, errorEtapes } = useCircuitEtapes(circuit, loadingCircuit, dossierId);
+
+  // Timeline effective dynamique (Circuit principal + Sous-circuits sélectionnés sans modification DB)
+  const etapes = useMemo<EtapeCircuit[]>(() => {
+    if (workflowState?.effective_etapes && workflowState.effective_etapes.length > 0) {
+      return workflowState.effective_etapes;
+    }
+    return baseEtapes;
+  }, [workflowState?.effective_etapes, baseEtapes]);
+
+  const effectiveCircuit = useMemo(() => {
+    if (!circuit) return null;
+    return {
+      ...circuit,
+      etapes,
+    };
+  }, [circuit, etapes]);
+
+  const serverCompletedEtapes = useMemo(
+    () => new Set<string>(workflowState?.completed_etape_ids ?? []),
+    [workflowState?.completed_etape_ids]
+  );
+
+  // Étapes visibles : archivage = même logique que admin ; enregistreur & archivage habilités sur les sous-circuits
   const visibleEtapes = useMemo(
-    () => etapes.filter((e) => isUserAuthorized(userRole, e.roles)),
+    () => etapes.filter((e) => isUserAuthorized(userRole, e.roles, Boolean(e.is_sous_circuit))),
     [etapes, userRole]
   );
 
@@ -172,7 +229,7 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
     etapesCompletes,
     allEtapesCompleted,
     markEtapeAsCompleted
-  } = useEtapeCompletion(etapes, circuit, documentsForCurrentDossier, dossierId, typeDocuments, piecesJustificativesMap, dossierStatut);
+  } = useEtapeCompletion(etapes, effectiveCircuit, documentsForCurrentDossier, dossierId, typeDocuments, piecesJustificativesMap, dossierStatut);
 
   // Hook pour gérer l'upload de documents
   const {
@@ -226,7 +283,7 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
     transmittingEtape,
     handleCompleteLastEtape,
     handleTransmitToNextEtape
-  } = useEtapeTransmission(circuit, dossierId, onDocumentUploaded, markEtapeAsCompleted, openDateExamenDialog, candidatForProgrammeSession, onDossierStatutUpdated);
+  } = useEtapeTransmission(effectiveCircuit, dossierId, onDocumentUploaded, markEtapeAsCompleted, openDateExamenDialog, candidatForProgrammeSession, onDossierStatutUpdated);
 
   // Hook pour gérer l'envoi à CNEDDT (dossierStatut = dernier statut validé, le message "envoyé pour impression" reste visible si le statut l'indique)
   const {
@@ -235,11 +292,13 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
     handleSendToCNEDDT
   } = useCNEDDTTransfer(dossierId, circuit, onSendToCNEDDT, dossierStatutProp);
 
-  // À la dernière étape : finaliser l'étape puis lancer le transfert CNEDDT (un seul bouton "Finaliser et envoyer à la CNEDDT")
+  // À la dernière étape : finaliser l'étape et envoyer à la CNEDDT atomiquement côté serveur
   const handleCompleteLastEtapeAndTransfer = React.useCallback(async (etape: EtapeCircuit) => {
     await handleCompleteLastEtape(etape);
-    await handleSendToCNEDDT();
-  }, [handleCompleteLastEtape, handleSendToCNEDDT]);
+    if (onSendToCNEDDT) {
+      onSendToCNEDDT();
+    }
+  }, [handleCompleteLastEtape, onSendToCNEDDT]);
 
   // État pour le dialogue de validation
   const [validationDialog, setValidationDialog] = useState<ValidationDialogState>({
@@ -462,12 +521,13 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
     const allCompleted = new Set<string>();
     computedCompletedEtapes.forEach(id => allCompleted.add(id));
     completedEtapes.forEach(id => allCompleted.add(id));
+    serverCompletedEtapes.forEach(id => allCompleted.add(id));
     const firstIncompleteVisible = visibleEtapes.findIndex((etape) => !allCompleted.has(etape.id));
     if (firstIncompleteVisible >= 0) {
       setTraitementVisibleIndex(firstIncompleteVisible);
       openToNextStepAppliedRef.current = true;
     }
-  }, [openToNextStep, visibleEtapes, computedCompletedEtapes, completedEtapes]);
+  }, [openToNextStep, visibleEtapes, computedCompletedEtapes, completedEtapes, serverCompletedEtapes]);
 
   // Garder l'index dans les bornes des étapes visibles
   useEffect(() => {
@@ -483,6 +543,7 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
     const allCompletedEtapes = new Set<string>();
     computedCompletedEtapes.forEach(id => allCompletedEtapes.add(id));
     completedEtapes.forEach(id => allCompletedEtapes.add(id));
+    serverCompletedEtapes.forEach(id => allCompletedEtapes.add(id));
 
     // Trouver l'étape qui vient d'être complétée (était dans previousCompletedEtapesRef mais n'est plus, ou vice versa)
     // En fait, on cherche les étapes qui sont maintenant complétées mais qui ne l'étaient pas avant
@@ -501,7 +562,7 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
         setTraitementVisibleIndex(idx + 1);
       }
     }
-  }, [computedCompletedEtapes, completedEtapes, etapes, circuit, visibleEtapes]);
+  }, [computedCompletedEtapes, completedEtapes, serverCompletedEtapes, etapes, circuit, visibleEtapes]);
 
   // Handlers pour le dialogue de validation
   const handleOpenValidationDialog = (doc: any, piece?: { libelle?: string; obligatoire?: boolean; type_document?: string } | null) => {
@@ -612,14 +673,17 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
   // IMPORTANT: Ne marque PAS automatiquement les étapes comme complétées
   // Vérifie uniquement si l'étape précédente est complétée (via statut_libelle) pour autoriser l'accès à l'étape suivante
   const isPreviousEtapeCompleted = (etape: EtapeCircuit): boolean => {
-    const previousEtape = getPreviousEtape(etape, circuit);
+    const previousEtape = getPreviousEtape(etape, effectiveCircuit);
     if (!previousEtape) {
       return true; // Pas d'étape précédente
     }
 
-    // Vérifier uniquement si l'étape précédente est marquée comme complétée via statut_libelle
-    // (c'est-à-dire qu'elle a été validée manuellement via le bouton "Passer à l'étape suivante")
-    if (computedCompletedEtapes.has(previousEtape.id) || completedEtapes.has(previousEtape.id)) {
+    // Vérifier uniquement si l'étape précédente est marquée comme complétée via statut_libelle ou workflow_state serveur
+    if (
+      computedCompletedEtapes.has(previousEtape.id) ||
+      completedEtapes.has(previousEtape.id) ||
+      serverCompletedEtapes.has(previousEtape.id)
+    ) {
       return true;
     }
 
@@ -635,7 +699,7 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
   };
 
   // États de chargement
-  if (loadingCircuit || loadingTypeDocuments) {
+  if (loadingCircuit || loadingTypeDocuments || (loadingWorkflowState && !workflowState)) {
     return (
       <Fade in={true} timeout={300}>
         <Card sx={{ mb: 3 }}>
@@ -729,6 +793,12 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
   }
 
   const totalEtapes = etapes.length;
+  const totalCompletedCount = etapes.filter(
+    (e) =>
+      computedCompletedEtapes.has(e.id) ||
+      completedEtapes.has(e.id) ||
+      serverCompletedEtapes.has(e.id)
+  ).length;
 
   // À ce point, circuit ne peut pas être null car on a déjà vérifié
   if (!circuit) return null;
@@ -765,7 +835,7 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
             </Typography>
           </Box>
           <Chip 
-            label={`${etapesCompletes}/${totalEtapes} étapes complétées`}
+            label={`${Math.max(etapesCompletes, totalCompletedCount)}/${totalEtapes} étapes complétées`}
             color="primary"
             variant="outlined"
           />
@@ -789,7 +859,10 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
                       onChange={(ev) => setTraitementVisibleIndex(Number(ev.target.value))}
                     >
                       {visibleEtapes.map((e, i) => {
-                        const done = computedCompletedEtapes.has(e.id) || completedEtapes.has(e.id);
+                        const done =
+                          computedCompletedEtapes.has(e.id) ||
+                          completedEtapes.has(e.id) ||
+                          serverCompletedEtapes.has(e.id);
                         return (
                           <MenuItem key={e.id} value={i}>
                             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: '100%' }}>
@@ -840,7 +913,10 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
                       <Divider sx={{ my: 0.5, flexShrink: 0 }} />
                       <List dense disablePadding sx={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
                         {visibleEtapes.map((e, i) => {
-                          const done = computedCompletedEtapes.has(e.id) || completedEtapes.has(e.id);
+                          const done =
+                            computedCompletedEtapes.has(e.id) ||
+                            completedEtapes.has(e.id) ||
+                            serverCompletedEtapes.has(e.id);
                           const active = i === traitementVisibleIndex;
                           return (
                             <ListItemButton
@@ -884,7 +960,10 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
                               </ListItemIcon>
                               <ListItemText
                                 primary={e.libelle}
-                                secondary={done ? 'Terminée' : active ? 'En cours' : 'À traiter'}
+                                secondary={
+                                  (e.is_sous_circuit && e.circuit_libelle ? `${e.circuit_libelle} · ` : '') +
+                                  (done ? 'Terminée' : active ? 'En cours' : 'À traiter')
+                                }
                                 primaryTypographyProps={{
                                   variant: 'body2',
                                   fontWeight: active ? 600 : 500,
@@ -911,13 +990,17 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
                   {(() => {
                     const etape = visibleEtapes[traitementVisibleIndex];
                     if (!etape) return null;
-                    const previousEtape = getPreviousEtape(etape, circuit);
-                    const nextEtape = getNextEtape(etape, circuit);
+                    const previousEtape = getPreviousEtape(etape, effectiveCircuit);
+                    const nextEtape = getNextEtape(etape, effectiveCircuit);
                     const previousCompleted = isPreviousEtapeCompleted(etape);
-                    const isEtapeCompleted = computedCompletedEtapes.has(etape.id) || completedEtapes.has(etape.id);
+                    const isEtapeCompleted =
+                      computedCompletedEtapes.has(etape.id) ||
+                      completedEtapes.has(etape.id) ||
+                      serverCompletedEtapes.has(etape.id);
                     const isEtapeWithoutPieces = !etape.pieces || etape.pieces.length === 0;
                     const isLastEtape = !nextEtape;
                     const isFirstEtape = !previousEtape;
+                    const authorizedForCurrentStep = isUserAuthorized(userRole, etape.roles, Boolean(etape.is_sous_circuit));
                     const allValidated = areAllPiecesValidated(etape, documentsForCurrentDossier, completedEtapes, computedCompletedEtapes, typeDocuments, piecesJustificativesMap);
                     const allMandatoryValidated = areAllMandatoryPiecesValidated(etape, documentsForCurrentDossier, completedEtapes, computedCompletedEtapes, typeDocuments, piecesJustificativesMap);
                     const allMandatoryUploaded = areAllMandatoryPiecesUploaded(etape, documentsForCurrentDossier, completedEtapes, computedCompletedEtapes, typeDocuments, piecesJustificativesMap);
@@ -949,51 +1032,86 @@ const TraitementCircuitPanel: React.FC<TraitementCircuitPanelProps> = ({
                     const handleCompleteTraitement = async (e: EtapeCircuit) => {
                       await handleCompleteLastEtapeAndTransfer(e);
                     };
+                    const handleWorkflowUpdated = async (nextState?: DossierWorkflowState) => {
+                      if (nextState) {
+                        setWorkflowState(nextState);
+                        const nextList = (nextState.effective_etapes && nextState.effective_etapes.length > 0
+                          ? nextState.effective_etapes
+                          : etapes
+                        ).filter((item) =>
+                          isUserAuthorized(userRole, item.roles, Boolean(item.is_sous_circuit))
+                        );
+                        const nextId = nextState.etape_courante?.id;
+                        if (nextId) {
+                          const nextIdx = nextList.findIndex((item) => item.id === nextId);
+                          if (nextIdx >= 0) {
+                            setTraitementVisibleIndex(nextIdx);
+                          }
+                        }
+                      } else {
+                        await loadWorkflowState();
+                      }
+                      onDossierStatutUpdated?.();
+                      window.dispatchEvent(new CustomEvent('circuitReload', { detail: { dossierId } }));
+                    };
                     return (
-                      <TraitementEtapeContenu
-                        presentation="wizard"
-                        expanded
-                        onChange={() => {}}
+                      <StepViewRegistry
                         etape={etape}
-                        index={traitementVisibleIndex}
-                        wizardProgress={{ current: traitementVisibleIndex + 1, total: visibleEtapes.length }}
-                        etapeStatus={etapeStatus}
-                        circuit={circuit}
-                        typeDocuments={typeDocuments}
-                        documentsForCurrentDossier={documentsForCurrentDossier}
-                        isDocumentValidatedForPiece={isDocumentValidatedForPiece}
-                        isPreviousEtapeCompleted={previousCompleted}
-                        computedCompletedEtapes={computedCompletedEtapes}
-                        completedEtapes={completedEtapes}
-                        areAllPiecesValidated={allValidated}
-                        isEtapeCompleted={isEtapeCompleted}
-                        isEtapeWithoutPieces={isEtapeWithoutPieces}
-                        isLastEtape={isLastEtape}
                         isFirstEtape={isFirstEtape}
-                        shouldShowButton={shouldShow}
-                        isButtonEnabled={isButtonEnabled}
-                        transmittingEtape={transmittingEtape}
-                        dossierId={dossierId}
-                        uploadingForPiece={uploadingForPiece}
-                        uploading={uploading}
-                        onUpdateDocument={onUpdateDocument}
-                        onOpenValidationDialog={handleOpenValidationDialog}
-                        onUploadForPiece={handleUploadForPiece}
-                        onFileSelectForPiece={handleFileSelectForPiece}
-                        fileInputRefs={fileInputRefs}
-                        onCompleteLastEtape={handleCompleteTraitement}
-                        onTransmitToNextEtape={isLastEtape ? handleCompleteTraitement : handleTransmitAndNextTraitement}
-                        pieceJustificationTypeMap={pieceJustificationTypeMap}
-                        piecesJustificativesMap={piecesJustificativesMap}
-                        dossierStatut={dossierStatut}
-                        codePaiement={dossierComplet?.code_paiement}
-                        moovOrderIdHint={pickMoovOrderRefFromDossier(dossierComplet)}
-                        onDossierStatutUpdated={onDossierStatutUpdated}
-                        sendingToCNEDDT={sendingToCNEDDT}
-                        dossierInfoPourImpression={dossierInfoPourImpression}
-                        syncEpreuvesStatusFromDossier
-                        dossierEpreuvesGeneralStatus={dossierEpreuvesStatus ?? null}
-                        dossierEpreuvesStatusLoading={dossierEpreuvesLoading}
+                        isEtapeCompleted={isEtapeCompleted}
+                        authorized={authorizedForCurrentStep}
+                        workflowState={workflowState}
+                        dossierCompletenessProps={{
+                          dossierComplet,
+                          documentsForCurrentDossier,
+                          onDocumentUploaded,
+                        }}
+                        onWorkflowUpdated={handleWorkflowUpdated}
+                        standardProps={{
+                          presentation: 'wizard',
+                          expanded: true,
+                          onChange: () => {},
+                          etape,
+                          index: traitementVisibleIndex,
+                          wizardProgress: { current: traitementVisibleIndex + 1, total: visibleEtapes.length },
+                          etapeStatus,
+                          circuit: effectiveCircuit,
+                          typeDocuments,
+                          documentsForCurrentDossier,
+                          isDocumentValidatedForPiece,
+                          isPreviousEtapeCompleted: previousCompleted,
+                          computedCompletedEtapes,
+                          completedEtapes,
+                          areAllPiecesValidated: allValidated,
+                          isEtapeCompleted,
+                          isEtapeWithoutPieces,
+                          isLastEtape,
+                          isFirstEtape,
+                          shouldShowButton: shouldShow,
+                          isButtonEnabled,
+                          transmittingEtape,
+                          dossierId,
+                          uploadingForPiece,
+                          uploading,
+                          onUpdateDocument,
+                          onOpenValidationDialog: handleOpenValidationDialog,
+                          onUploadForPiece: handleUploadForPiece,
+                          onFileSelectForPiece: handleFileSelectForPiece,
+                          fileInputRefs,
+                          onCompleteLastEtape: handleCompleteTraitement,
+                          onTransmitToNextEtape: isLastEtape ? handleCompleteTraitement : handleTransmitAndNextTraitement,
+                          pieceJustificationTypeMap,
+                          piecesJustificativesMap,
+                          dossierStatut,
+                          codePaiement: dossierComplet?.code_paiement,
+                          moovOrderIdHint: pickMoovOrderRefFromDossier(dossierComplet),
+                          onDossierStatutUpdated,
+                          sendingToCNEDDT,
+                          dossierInfoPourImpression,
+                          syncEpreuvesStatusFromDossier: true,
+                          dossierEpreuvesGeneralStatus: dossierEpreuvesStatus ?? null,
+                          dossierEpreuvesStatusLoading: dossierEpreuvesLoading,
+                        }}
                       />
                     );
                   })()}

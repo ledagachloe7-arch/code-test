@@ -31,16 +31,4 @@ class Role extends Model
         'code',
         'libelle',
     ];
-
-    /**
-     * Habilitations associées au rôle.
-     */
-    public function habilitations(): HasMany
-    {
-        return $this->hasMany(
-            HabilitationEtape::class,
-            'role_code',
-            'code'
-        );
-    }
 }

@@ -32,7 +32,7 @@ class StatutController extends Controller
     public function store(StoreStatutRequest $request)
     {
         $statut = Statut::create($request->all());
-        Cache::tags(['statuts'])->flush();
+        $this->flushStatutCaches();
         return $statut;
     }
 
@@ -47,7 +47,7 @@ class StatutController extends Controller
     public function update(UpdateStatutRequest $request, Statut $statut)
     {
         $statut->update($request->validated());
-        Cache::tags(['statuts'])->flush();
+        $this->flushStatutCaches();
         return $statut;
     }
 
@@ -57,7 +57,18 @@ class StatutController extends Controller
     public function destroy(Statut $statut)
     {
         $statut->delete();
-        Cache::tags(['statuts'])->flush();
+        $this->flushStatutCaches();
         return response()->json(['message' => 'Statut supprimé']);
+    }
+
+    private function flushStatutCaches(): void
+    {
+        foreach (['statuts', 'circuits', 'etapes'] as $tag) {
+            try {
+                Cache::tags([$tag])->flush();
+            } catch (\Throwable) {
+                // Ignorer si driver sans tags
+            }
+        }
     }
 }

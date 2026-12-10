@@ -55,7 +55,7 @@ import { PaperAirplaneIcon } from '@heroicons/react/24/solid';
 import { ROUTES } from '../../../shared/constants';
 import { buildNumeroPermis } from '../../cnepc/forms/utils';
 import type { NumeroPermisParts, PermisFormatType } from '../../cnepc/forms/types';
-import { demandeReducer, initialDemandeState } from '../types';
+import { demandeReducer, initialDemandeState, type CreationPermisVerificationResponse } from '../types';
 import { demandeService, type PermisApiData } from '../services/demande.service';
 import axiosClient from '../../../shared/utils/axiosConfig';
 import { circuitSuiviService, type EtapeCircuit } from '../../reception/services/circuit-suivi.service';
@@ -279,10 +279,14 @@ const normalizeCategorie = (cat?: string) => (cat ?? '').toUpperCase().trim();
 function extractCategoriePermisDepuisNumeroPrincipal(numero?: string): string {
   const n = String(numero ?? '').replace(/-/g, '').toUpperCase();
   const standard = n.match(/^(\d{4})\d([A-Z])(?=\d)/i);
-  if (standard && standard[2]) return normalizeCategorie(standard[2]);
+  if (standard && standard[2] && standard[2] !== 'X') return normalizeCategorie(standard[2]);
   return '';
 }
-const requiresPermisB = (categories: string[]) => categories.some((c) => ['C', 'D', 'E', 'F'].some((x) => c.startsWith(x)));
+const requiresPermisB = (categories: string[]) => categories.some((c) => ['C', 'D', 'E'].some((x) => c.startsWith(x)));
+const isFicheEnregistrementFormat = (numero?: string) =>
+  /^\d{5}X\d{5}$/i.test(String(numero ?? '').replace(/-/g, '').trim());
+const containsLetterX = (numero?: string) =>
+  /X/i.test(String(numero ?? '').replace(/-/g, '').trim());
 const CATEGORY_PRIORITY_ORDER = ['B', 'C', 'D', 'E', 'F'] as const;
 const normalizeText = (value?: string) =>
   (value ?? '').toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').trim();
@@ -401,13 +405,13 @@ function formatTypeDemandeDisplayName(name?: string): string {
 function getTypeDemandeSubtitle(name?: string, code?: string): string {
   const key = normalizeEntityKey(code || name || '');
   if (key === 'FICHEENREGISTREMENT' || key === 'DUPLICATAFICHEENREGISTREMENT') {
-    return "Permis vert: concerne les permis internationaux.";
+    return "Permis vert (internationaux) — numéro contenant impérativement X (5 chiffres + X + 5 chiffres).";
   }
   if (key.includes('CONVERSION')) {
     return 'Conversion: permis militaire vers permis civil.';
   }
   if (key.includes('DUPLICATA')) {
-    return 'Duplicata: concerne les permis roses (permis nationaux).';
+    return 'Duplicata: concerne les permis roses (permis nationaux, sans la lettre X).';
   }
   return 'Type de carte de permis';
 }
@@ -684,6 +688,7 @@ const NouvelleDemandeePage: React.FC = () => {
   const [permisSuggestions, setPermisSuggestions] = useState<PermisApiData[]>([]);
   const [selectedPermisNumbers, setSelectedPermisNumbers] = useState<string[]>([]);
   const [selectedPermisMeta, setSelectedPermisMeta] = useState<Record<string, { date_obtention: string; date_validite: string; lieu_obtention: string }>>({});
+  const [serverCreationMeta, setServerCreationMeta] = useState<CreationPermisVerificationResponse | null>(null);
   const [manualPermisB, setManualPermisB] = useState({
     numero_permis: '',
     date_obtention: '',
@@ -1366,9 +1371,69 @@ const NouvelleDemandeePage: React.FC = () => {
   const handleVerifyPermisNumero = useCallback(async () => {
     if (!numPermisComplet) return;
     setVerifyingPermis(true); setPermisError(''); setPermisVerified(false); setPermisApiData(null); setPermisIdentitySource(null); setPermisSuggestions([]);
-    setSelectedPermisNumbers([]); setSelectedPermisMeta({});
+    setSelectedPermisNumbers([]); setSelectedPermisMeta({}); setServerCreationMeta(null);
     setManualPermisB({ numero_permis: '', date_obtention: '', date_validite: '', lieu_obtention: '' });
+    dispatch({ type: 'SET_PERMIS_FIELD', field: 'derniere_categorie', value: '' });
     try {
+      const normalizedInput = numPermisComplet.replace(/-/g, '').trim().toUpperCase();
+      if (state.type_demande_id) {
+        const res = await demandeService.verifyPermisCreationServer({
+          type_demande_id: state.type_demande_id,
+          numero_permis: normalizedInput,
+        });
+
+        let finalMeta: CreationPermisVerificationResponse = res;
+        let mergedList: PermisApiData[] = Array.isArray(res.permis) ? [...res.permis] : [];
+        const idNom = String(res.identite?.nom ?? '').trim();
+        const idPrenom = String(res.identite?.prenom ?? '').trim();
+        const idBirth = fmtDate(typeof res.identite?.date_naissance === 'string' ? res.identite.date_naissance : '');
+
+        const inputFormatBlocked =
+          ((res.operation_type === 'DUPLICATAFICHEENREGISTREMENT' || res.operation_type === 'FICHEENREGISTREMENT') &&
+            !isFicheEnregistrementFormat(normalizedInput)) ||
+          (res.operation_type === 'DUPLICATA' && containsLetterX(normalizedInput));
+
+        if (!inputFormatBlocked && (idNom || idPrenom || idBirth)) {
+          try {
+            const byIdentity = await demandeService.verifyPermisCreationServer({
+              type_demande_id: state.type_demande_id,
+              nom: idNom || undefined,
+              prenom: idPrenom || undefined,
+              date_naissance: idBirth || undefined,
+            });
+            const merged = new Map<string, PermisApiData>();
+            const pushPermis = (p: PermisApiData) => {
+              const k = normalizeNumeroPermisKey(p.numero_permis);
+              if (k && !merged.has(k)) merged.set(k, p);
+            };
+            for (const p of mergedList) pushPermis(p);
+            for (const p of (byIdentity.permis ?? [])) pushPermis(p);
+            mergedList = Array.from(merged.values());
+            finalMeta = {
+              ...byIdentity,
+              permis: mergedList,
+              blocking_reasons: byIdentity.eligible
+                ? []
+                : (byIdentity.blocking_reasons?.length ? byIdentity.blocking_reasons : res.blocking_reasons),
+            };
+          } catch {
+            /* garder la réponse initiale */
+          }
+        }
+
+        setServerCreationMeta(finalMeta);
+        if (!finalMeta.eligible && finalMeta.blocking_reasons?.length) {
+          setPermisError(finalMeta.blocking_reasons.join(' — '));
+        }
+
+        if (mergedList.length > 0 && !inputFormatBlocked) {
+          setPermisSuggestions(mergedList);
+        } else if (finalMeta.eligible && mergedList.length === 0) {
+          setPermisError('Permis non trouvé dans l’historique (h_permis / h_e_permis). Vérifiez le numéro ou utilisez la recherche par identité.');
+        }
+        return;
+      }
+
       const data = await demandeService.verifyPermisParNumero(numPermisComplet);
       if (!data) {
         setPermisError('Permis non trouvé dans la base. Vérifiez le numéro ou utilisez la recherche par identité.');
@@ -1401,19 +1466,41 @@ const NouvelleDemandeePage: React.FC = () => {
       setPermisSuggestions(liste);
     } catch (err) { setPermisError(err instanceof Error ? err.message : 'Erreur de vérification.'); }
     finally { setVerifyingPermis(false); }
-  }, [numPermisComplet]);
+  }, [numPermisComplet, state.type_demande_id]);
 
   const handleVerifyPermisIdentite = useCallback(async () => {
     if (!identityForm.nom && !identityForm.prenom && !identityForm.dateNaissance) return;
     setVerifyingPermis(true); setPermisError(''); setPermisVerified(false); setPermisApiData(null); setPermisIdentitySource(null); setPermisSuggestions([]);
+    setSelectedPermisNumbers([]); setSelectedPermisMeta({}); setServerCreationMeta(null);
     setManualPermisB({ numero_permis: '', date_obtention: '', date_validite: '', lieu_obtention: '' });
+    dispatch({ type: 'SET_PERMIS_FIELD', field: 'derniere_categorie', value: '' });
     try {
+      if (state.type_demande_id) {
+        const res = await demandeService.verifyPermisCreationServer({
+          type_demande_id: state.type_demande_id,
+          nom: identityForm.nom || undefined,
+          prenom: identityForm.prenom || undefined,
+          date_naissance: identityForm.dateNaissance || undefined,
+        });
+        setServerCreationMeta(res);
+        const rows = Array.isArray(res.permis) ? res.permis : [];
+        if (rows.length > 0) {
+          setPermisSuggestions(rows);
+        }
+        if (!res.eligible && res.blocking_reasons?.length) {
+          setPermisError(res.blocking_reasons.join(' — '));
+        } else if (rows.length === 0) {
+          setPermisError('Aucun permis trouvé avec ces critères dans h_permis / h_e_permis.');
+        }
+        return;
+      }
+
       const data = await demandeService.searchPermisParIdentite(identityForm.nom, identityForm.prenom, identityForm.dateNaissance);
       if (data.length > 0) { setPermisSuggestions(data); setSelectedPermisNumbers([]); setSelectedPermisMeta({}); }
       else { setPermisError('Aucun permis trouvé avec ces critères.'); }
     } catch (err) { setPermisError(err instanceof Error ? err.message : 'Erreur de vérification.'); }
     finally { setVerifyingPermis(false); }
-  }, [identityForm]);
+  }, [identityForm, state.type_demande_id]);
 
   const handleSelectPermisSuggestion = useCallback((p: PermisApiData) => {
     setPermisApiData(p);
@@ -1431,6 +1518,7 @@ const NouvelleDemandeePage: React.FC = () => {
     if (cnepcSyncedPermisKeyRef.current === permisKey) return;
 
     const cat =
+      normalizeCategorie(demandeState.permis.derniere_categorie) ||
       normalizeCategorie(principal.categorie) ||
       extractCategoriePermisDepuisNumeroPrincipal(principal.numero_permis) ||
       extractCategoriePermisDepuisNumeroPrincipal(demandeState.permis.numero_permis);
@@ -1636,9 +1724,63 @@ const NouvelleDemandeePage: React.FC = () => {
       ),
     [manualPermisB],
   );
-  /** Période complète pour chaque permis coché (saisie ou API), alignée sur la validation à l’envoi du dossier. */
+  const selectedTypeDemande = typesDemande.find((td) => td.id === state.type_demande_id);
+  const selectedTypeDemandeKey = normalizeEntityKey(selectedTypeDemande?.code || selectedTypeDemande?.name || state.type_demande_name);
+  const requiresNumeroOriginePermis =
+    selectedTypeDemandeKey === 'DUPLICATAFICHEENREGISTREMENT' ||
+    selectedTypeDemandeKey === 'FICHEENREGISTREMENT';
+  const isDuplicataRoseCircuit = selectedTypeDemandeKey === 'DUPLICATA';
+  const isManagedDuplicataCircuit =
+    !state.is_nouveau_permis && (isDuplicataRoseCircuit || requiresNumeroOriginePermis);
+  const isHistoricalMetadataReadonly = isManagedDuplicataCircuit && !editionUxUnlocked;
+  const isHistoricalIdentityLocked =
+    !state.is_nouveau_permis && !editionUxUnlocked && (permisVerified || Boolean(permisIdentitySource));
+
+  const availableDerniereCategories = useMemo(() => {
+    const serverCats = serverCreationMeta?.categories_disponibles ?? [];
+    if (serverCats.length > 0) return serverCats;
+    const pool = selectedPermisFromIdentity.length > 0 ? selectedPermisFromIdentity : permisSuggestions;
+    const seen = new Set<string>();
+    const options: Array<{ code: string; libelle: string; referenciel_id?: string | null }> = [];
+    for (const row of pool) {
+      const raw = String(row.categorie ?? '').trim();
+      for (const token of raw.split(/[,;/]+/)) {
+        const clean = normalizeCategorie(token);
+        if (!clean || clean === 'X' || seen.has(clean)) continue;
+        seen.add(clean);
+        const refId = resolveReferencielIdFromCategorie(referentiels, clean);
+        const refObj = referentiels.find((r) => r.id === refId);
+        options.push({
+          code: clean,
+          libelle: refObj?.libelle ? `${clean} — ${refObj.libelle}` : `Catégorie ${clean}`,
+          referenciel_id: refId || null,
+        });
+      }
+    }
+    return options;
+  }, [serverCreationMeta?.categories_disponibles, selectedPermisFromIdentity, permisSuggestions, referentiels]);
+
+  const historyPoolCategories = useMemo(
+    () =>
+      permisSuggestions.flatMap((p) =>
+        String(p.categorie ?? '')
+          .split(/[,;/]+/)
+          .map((t) => normalizeCategorie(t))
+          .filter(Boolean),
+      ),
+    [permisSuggestions],
+  );
+  const selectedHasBInHistory = useMemo(
+    () =>
+      selectedHasB ||
+      historyPoolCategories.some((cat) => cat === 'B' || cat.startsWith('BE')),
+    [selectedHasB, historyPoolCategories],
+  );
+
+  /** Période complète : obligatoire uniquement hors circuits DUPLICATA / FICHE où null en h_permis est toléré. */
   const selectedPermisPeriodComplete = useMemo(() => {
     if (selectedPermisNumbers.length === 0) return false;
+    if (isManagedDuplicataCircuit) return true;
     for (const numSel of selectedPermisNumbers) {
       const p = findPermisSuggestionParNumero(numSel, permisSuggestions);
       if (!p) return false;
@@ -1652,35 +1794,81 @@ const NouvelleDemandeePage: React.FC = () => {
       if (!debut || !fin) return false;
     }
     return true;
-  }, [selectedPermisNumbers, permisSuggestions, selectedPermisMeta]);
-  const selectedTypeDemande = typesDemande.find((td) => td.id === state.type_demande_id);
-  const selectedTypeDemandeKey = normalizeEntityKey(selectedTypeDemande?.code || selectedTypeDemande?.name || state.type_demande_name);
-  const requiresNumeroOriginePermis =
-    selectedTypeDemandeKey === 'DUPLICATAFICHEENREGISTREMENT' ||
-    selectedTypeDemandeKey === 'FICHEENREGISTREMENT';
+  }, [selectedPermisNumbers, isManagedDuplicataCircuit, permisSuggestions, selectedPermisMeta]);
+
+  const handleDerniereCategorieChange = useCallback((catCode: string) => {
+    const clean = normalizeCategorie(catCode);
+    dispatch({ type: 'SET_PERMIS_FIELD', field: 'derniere_categorie', value: clean });
+    if (!clean) {
+      dispatch({ type: 'SET_REFERENCIEL', id: '' });
+      return;
+    }
+    const serverOpt = availableDerniereCategories.find((c) => normalizeCategorie(c.code) === clean);
+    const targetRefId = serverOpt?.referenciel_id || resolveReferencielIdFromCategorie(referentielsRef.current, clean);
+    if (targetRefId) {
+      dispatch({ type: 'SET_REFERENCIEL', id: targetRefId });
+      const formation = pickFormationPourPermisEtReferentiel(
+        formationsRef.current,
+        targetRefId,
+        clean,
+        referentielsRef.current,
+      );
+      if (formation?.id) {
+        dispatch({ type: 'SET_FORMATION', id: formation.id });
+      }
+    }
+  }, [availableDerniereCategories]);
 
   const handleConfirmPermisSelection = useCallback(() => {
     if (selectedPermisNumbers.length === 0) return;
     const selectedFromApi = permisSuggestions.filter((p) => selectedPermisNumbers.includes(p.numero_permis));
     if (selectedFromApi.length === 0) return;
     const selected: PermisApiData[] = [...selectedFromApi];
-    const categories = selected.map((p) => normalizeCategorie(p.categorie));
-    const needB = requiresPermisB(categories);
-    const permisB = selected.find((p) => normalizeCategorie(p.categorie).startsWith('B'));
 
-    if (needB && !permisB) {
-      if (!manualPermisBComplete) {
-        setPermisError('Un permis B est obligatoire: veuillez le renseigner manuellement ci-dessous.');
+    if (requiresNumeroOriginePermis) {
+      const invalidFiche = selected.find((p) => !isFicheEnregistrementFormat(p.numero_permis));
+      if (invalidFiche) {
+        setPermisError(`Le numéro [${invalidFiche.numero_permis}] ne respecte pas le format 5 chiffres + X + 5 chiffres (ex: 19991X00004).`);
         setPermisVerified(false);
         return;
       }
-      selected.push({
-        numero_permis: manualPermisB.numero_permis.trim(),
-        categorie: 'B',
-        lieu_obtention: manualPermisB.lieu_obtention.trim(),
-        date_obtention: manualPermisB.date_obtention,
-        date_validite: manualPermisB.date_validite,
-      });
+    }
+    if (requiresNumeroOriginePermis || isDuplicataRoseCircuit) {
+      const withX = isDuplicataRoseCircuit ? selected.find((p) => containsLetterX(p.numero_permis)) : undefined;
+      if (withX) {
+        setPermisError(`Le numéro [${withX.numero_permis}] contient X et est interdit pour un DUPLICATA (Permis rose).`);
+        setPermisVerified(false);
+        return;
+      }
+      const categories = selected.flatMap((p) =>
+        String(p.categorie ?? '').split(/[,;/]+/).map((t) => normalizeCategorie(t)).filter(Boolean),
+      );
+      const needB = requiresPermisB(categories);
+      const hasB = categories.some((cat) => cat === 'B' || cat.startsWith('BE')) ||
+        historyPoolCategories.some((cat) => cat === 'B' || cat.startsWith('BE'));
+      if (needB && !hasB) {
+        setPermisError('Les catégories C, D et E exigent la présence du permis B dans h_permis (F, A1, A sont autorisées sans B).');
+        setPermisVerified(false);
+        return;
+      }
+    } else {
+      const categories = selected.map((p) => normalizeCategorie(p.categorie));
+      const needB = requiresPermisB(categories);
+      const permisB = selected.find((p) => normalizeCategorie(p.categorie).startsWith('B'));
+      if (needB && !permisB) {
+        if (!manualPermisBComplete) {
+          setPermisError('Un permis B est obligatoire: veuillez le renseigner manuellement ci-dessous.');
+          setPermisVerified(false);
+          return;
+        }
+        selected.push({
+          numero_permis: manualPermisB.numero_permis.trim(),
+          categorie: 'B',
+          lieu_obtention: manualPermisB.lieu_obtention.trim(),
+          date_obtention: manualPermisB.date_obtention,
+          date_validite: manualPermisB.date_validite,
+        });
+      }
     }
 
     setPermisIdentitySource(pickPermisIdentityFromApiSelection(selectedFromApi, permisSuggestions));
@@ -1694,6 +1882,8 @@ const NouvelleDemandeePage: React.FC = () => {
     manualPermisB,
     manualPermisBComplete,
     requiresNumeroOriginePermis,
+    isDuplicataRoseCircuit,
+    historyPoolCategories,
     applyCnepcTrainingDefaults,
   ]);
 
@@ -1706,6 +1896,8 @@ const NouvelleDemandeePage: React.FC = () => {
     setPermisSuggestions([]);
     setSelectedPermisNumbers([]);
     setSelectedPermisMeta({});
+    setServerCreationMeta(null);
+    dispatch({ type: 'SET_PERMIS_FIELD', field: 'derniere_categorie', value: '' });
     setManualPermisB({ numero_permis: '', date_obtention: '', date_validite: '', lieu_obtention: '' });
   }, []);
 
@@ -1718,20 +1910,22 @@ const NouvelleDemandeePage: React.FC = () => {
     state.personne.nom &&
     state.personne.prenom &&
     state.personne.adresse &&
-    state.candidat.date_naissance &&
+    (state.candidat.date_naissance || isHistoricalIdentityLocked) &&
     state.candidat.genre
   );
   const c2 = !!state.candidat_id || hasCreateCandidateData;
   const hasNumeroOriginePermis = !requiresNumeroOriginePermis || Boolean(state.permis.numero_origine_permis.trim());
+  const hasDerniereCategorie = !isManagedDuplicataCircuit || editionUxUnlocked || Boolean(state.permis.derniere_categorie.trim());
   const hasRenewalPermisContext =
     permisVerified ||
     selectedPermisNumbers.length > 0 ||
     Boolean(state.permis.numero_permis.trim());
   const c3 = state.is_nouveau_permis
-    ? !!(state.auto_ecole_id && state.formation_id)
+    ? !!state.auto_ecole_id
     : (hasRenewalPermisContext || editionUxUnlocked) &&
-      !!(state.auto_ecole_id && state.formation_id && state.referenciel_id) &&
-      hasNumeroOriginePermis;
+      !!(state.auto_ecole_id && state.referenciel_id) &&
+      hasNumeroOriginePermis &&
+      hasDerniereCategorie;
   const completedCount = [c1, c2, c3].filter(Boolean).length;
 
   // ── Submit ────────────────────────────────────────────────────────────────
@@ -1791,24 +1985,49 @@ const NouvelleDemandeePage: React.FC = () => {
           };
         });
       }
-      const selectedCategories = selectedPermisData.map((p) => normalizeCategorie(p.categorie));
-      const needB = requiresPermisB(selectedCategories);
-      const hasB = selectedPermisData.some((p) => normalizeCategorie(p.categorie).startsWith('B'));
-      if (needB && !hasB) {
-        if (!manualPermisBComplete) {
-          throw new Error('Un permis B est obligatoire quand des permis C, D, E ou F sont selectionnes. Veuillez renseigner le permis B.');
+      if (!state.is_nouveau_permis) {
+        if (requiresNumeroOriginePermis && !isFicheEnregistrementFormat(state.permis.numero_permis || selectedPermisData[0]?.numero_permis)) {
+          throw new Error('Le numéro de fiche d’enregistrement doit respecter le format 5 chiffres + X + 5 chiffres (ex: 19991X00004).');
         }
-        selectedPermisData = [
-          ...selectedPermisData,
-          {
-            numero_permis: manualPermisB.numero_permis.trim(),
-            categorie: 'B',
-            lieu_obtention: manualPermisB.lieu_obtention.trim(),
-            date_obtention: manualPermisB.date_obtention,
-            date_validite: manualPermisB.date_validite,
-          },
-        ];
+        if (isDuplicataRoseCircuit && containsLetterX(state.permis.numero_permis || selectedPermisData[0]?.numero_permis)) {
+          throw new Error('Un permis contenant la lettre X est interdit dans le circuit DUPLICATA (Permis rose).');
+        }
+        if (isManagedDuplicataCircuit && !editionUxUnlocked && !state.permis.derniere_categorie.trim()) {
+          throw new Error('Veuillez sélectionner la dernière catégorie du permis (étape 5).');
+        }
       }
+
+      const selectedCategories = selectedPermisData.flatMap((p) =>
+        String(p.categorie ?? '').split(/[,;/]+/).map((t) => normalizeCategorie(t)).filter(Boolean),
+      );
+      if (isManagedDuplicataCircuit) {
+        const needB = requiresPermisB(selectedCategories);
+        const hasB =
+          selectedCategories.some((cat) => cat === 'B' || cat.startsWith('BE')) ||
+          historyPoolCategories.some((cat) => cat === 'B' || cat.startsWith('BE'));
+        if (needB && !hasB) {
+          throw new Error('Les catégories C, D et E ne peuvent pas être présentes sans permis B dans l’historique (F, A1, A sont autorisées sans B).');
+        }
+      } else if (!requiresNumeroOriginePermis && !state.is_nouveau_permis) {
+        const needB = requiresPermisB(selectedCategories);
+        const hasB = selectedPermisData.some((p) => normalizeCategorie(p.categorie).startsWith('B'));
+        if (needB && !hasB) {
+          if (!manualPermisBComplete) {
+            throw new Error('Un permis B est obligatoire quand des permis C, D ou E sont sélectionnés.');
+          }
+          selectedPermisData = [
+            ...selectedPermisData,
+            {
+              numero_permis: manualPermisB.numero_permis.trim(),
+              categorie: 'B',
+              lieu_obtention: manualPermisB.lieu_obtention.trim(),
+              date_obtention: manualPermisB.date_obtention,
+              date_validite: manualPermisB.date_validite,
+            },
+          ];
+        }
+      }
+
       selectedPermisData = [...selectedPermisData].sort((a, b) => {
         const pa = getPermisCategoryPriority(a.categorie);
         const pb = getPermisCategoryPriority(b.categorie);
@@ -1816,39 +2035,45 @@ const NouvelleDemandeePage: React.FC = () => {
         const sb = pb < 0 ? 999 : pb;
         return sa - sb;
       });
-      const missingDates = selectedPermisData
-        .filter((p) => {
-          const hasDebut = String(p.date_obtention ?? '').trim().length > 0;
-          const hasFin = String(p.date_validite ?? '').trim().length > 0;
-          return !hasDebut || !hasFin;
-        })
-        .map((p) => ({
-          numero: String(p.numero_permis ?? ''),
-          categorie: normalizeCategorie(p.categorie),
-          missingDebut: String(p.date_obtention ?? '').trim().length === 0,
-          missingFin: String(p.date_validite ?? '').trim().length === 0,
-        }));
-      if (missingDates.length > 0) {
-        const details = missingDates
-          .map((m) => {
-            const champs = [
-              m.missingDebut ? 'date_obtention (valable_du)' : null,
-              m.missingFin ? 'date_validite (jusqu_au)' : null,
-            ].filter(Boolean).join(' et ');
-            return `${m.numero || 'permis sans numéro'}${m.categorie ? ` [${m.categorie}]` : ''}: ${champs}`;
+
+      if (!isManagedDuplicataCircuit && !state.is_nouveau_permis) {
+        const missingDates = selectedPermisData
+          .filter((p) => {
+            const hasDebut = String(p.date_obtention ?? '').trim().length > 0;
+            const hasFin = String(p.date_validite ?? '').trim().length > 0;
+            return !hasDebut || !hasFin;
           })
-          .join(' ; ');
-        throw new Error(
-          `Dates obligatoires manquantes pour les permis sélectionnés: ${details}. Veuillez renseigner les champs de période de validité.`,
-        );
+          .map((p) => ({
+            numero: String(p.numero_permis ?? ''),
+            categorie: normalizeCategorie(p.categorie),
+            missingDebut: String(p.date_obtention ?? '').trim().length === 0,
+            missingFin: String(p.date_validite ?? '').trim().length === 0,
+          }));
+        if (missingDates.length > 0) {
+          const details = missingDates
+            .map((m) => {
+              const champs = [
+                m.missingDebut ? 'date_obtention (valable_du)' : null,
+                m.missingFin ? 'date_validite (jusqu_au)' : null,
+              ].filter(Boolean).join(' et ');
+              return `${m.numero || 'permis sans numéro'}${m.categorie ? ` [${m.categorie}]` : ''}: ${champs}`;
+            })
+            .join(' ; ');
+          throw new Error(
+            `Dates obligatoires manquantes pour les permis sélectionnés: ${details}. Veuillez renseigner les champs de période de validité.`,
+          );
+        }
       }
+
       const principalSelectedPermis = selectedPermisData.length > 0
         ? pickPrincipalPermisForType(selectedPermisData, { requiresOriginePattern: requiresNumeroOriginePermis })
         : null;
       const finalReferencielId =
-        resolveReferencielIdFromCategorie(referentiels, principalSelectedPermis?.categorie) || state.referenciel_id;
+        resolveReferencielIdFromCategorie(referentiels, state.permis.derniere_categorie) ||
+        resolveReferencielIdFromCategorie(referentiels, principalSelectedPermis?.categorie) ||
+        state.referenciel_id;
       if (!finalReferencielId) {
-        throw new Error('Référentiel introuvable: veuillez sélectionner un permis principal valide pour alimenter referenciel_id.');
+        throw new Error('Référentiel introuvable: veuillez sélectionner la dernière catégorie ou un permis valide.');
       }
       if (requiresNumeroOriginePermis && !state.permis.numero_origine_permis.trim()) {
         throw new Error('Le numéro du permis d’origine est obligatoire pour ce type de demande.');
@@ -2604,6 +2829,19 @@ const NouvelleDemandeePage: React.FC = () => {
                       <Paper
                         variant="outlined"
                         onClick={() => {
+                          if (td.id !== state.type_demande_id) {
+                            cnepcSyncedPermisKeyRef.current = null;
+                            setPermisVerified(false);
+                            setPermisError('');
+                            setPermisApiData(null);
+                            setPermisIdentitySource(null);
+                            setPermisSuggestions([]);
+                            setSelectedPermisNumbers([]);
+                            setSelectedPermisMeta({});
+                            setServerCreationMeta(null);
+                            dispatch({ type: 'SET_PERMIS_FIELD', field: 'derniere_categorie', value: '' });
+                            dispatch({ type: 'SET_REFERENCIEL', id: '' });
+                          }
                           dispatch({ type: 'SET_TYPE_DEMANDE', id: td.id, name: td.name, is_nouveau_permis: isNouveauPermis(td.name) });
                         }}
                         sx={{
@@ -2971,11 +3209,29 @@ const NouvelleDemandeePage: React.FC = () => {
                               ),
                             }}
                             value={permisParts.province}
-                            onChange={(e) => setPermisParts((p) => ({ ...p, province: e.target.value.replace(/[^1-9]/g, '').slice(0, 1) }))} />
+                            onChange={(e) => setPermisParts((p) => ({
+                              ...p,
+                              province: requiresNumeroOriginePermis
+                                ? e.target.value.replace(/\D/g, '').slice(0, 1)
+                                : e.target.value.replace(/[^1-9]/g, '').slice(0, 1),
+                            }))} />
                         </Grid>
                         <Grid item xs={6} sm={2}>
-                          <TextField label="Catégorie" size="small" fullWidth placeholder="B" inputProps={{ maxLength: 1 }}
+                          <TextField label="Catégorie" size="small" fullWidth
+                            placeholder={requiresNumeroOriginePermis ? 'X' : 'B'}
+                            inputProps={{ maxLength: 1 }}
                             variant="standard"
+                            error={
+                              (requiresNumeroOriginePermis && Boolean(permisParts.categorie) && permisParts.categorie !== 'X') ||
+                              (isDuplicataRoseCircuit && permisParts.categorie === 'X')
+                            }
+                            helperText={
+                              requiresNumeroOriginePermis
+                                ? 'Impératif : X (ex: 19991X00004)'
+                                : isDuplicataRoseCircuit
+                                  ? 'Permis rose : sans X'
+                                  : undefined
+                            }
                             InputProps={{
                               startAdornment: (
                                 <InputAdornment position="start">
@@ -3111,7 +3367,9 @@ const NouvelleDemandeePage: React.FC = () => {
                   {selectedPermisNumbers.length > 0 && (
                     <Box sx={{ mt: 2 }}>
                       <Alert severity="info" sx={{ mb: 1.5 }}>
-                        Renseignez la periode du permis (obtenu le {'->'} expiration) et le lieu de delivrance pour chaque permis selectionne.
+                        {isHistoricalMetadataReadonly
+                          ? 'Données historiques récupérées depuis h_permis / h_e_permis en lecture seule (modifiables uniquement via le sous-circuit Renouvellement).'
+                          : "Renseignez la période du permis (obtenu le -> expiration) et le lieu de délivrance pour chaque permis sélectionné."}
                       </Alert>
                       <Grid container spacing={1.5}>
                         {selectedPermisNumbers.map((num) => {
@@ -3132,8 +3390,11 @@ const NouvelleDemandeePage: React.FC = () => {
                                       variant="standard"
                                       fullWidth
                                       InputLabelProps={{ shrink: true }}
+                                      InputProps={{ readOnly: isHistoricalMetadataReadonly }}
                                       value={selectedPermisMeta[num]?.date_obtention ?? ''}
-                                      onChange={(e) => updatePermisMeta(num, 'date_obtention', e.target.value)}
+                                      onChange={(e) => {
+                                        if (!isHistoricalMetadataReadonly) updatePermisMeta(num, 'date_obtention', e.target.value);
+                                      }}
                                     />
                                   </Grid>
                                   <Grid item xs={12} sm={4}>
@@ -3144,8 +3405,11 @@ const NouvelleDemandeePage: React.FC = () => {
                                       variant="standard"
                                       fullWidth
                                       InputLabelProps={{ shrink: true }}
+                                      InputProps={{ readOnly: isHistoricalMetadataReadonly }}
                                       value={selectedPermisMeta[num]?.date_validite ?? ''}
-                                      onChange={(e) => updatePermisMeta(num, 'date_validite', e.target.value)}
+                                      onChange={(e) => {
+                                        if (!isHistoricalMetadataReadonly) updatePermisMeta(num, 'date_validite', e.target.value);
+                                      }}
                                     />
                                   </Grid>
                                   <Grid item xs={12} sm={4}>
@@ -3155,6 +3419,7 @@ const NouvelleDemandeePage: React.FC = () => {
                                       variant="standard"
                                       fullWidth
                                       InputProps={{
+                                        readOnly: isHistoricalMetadataReadonly,
                                         startAdornment: (
                                           <InputAdornment position="start">
                                             <BuildingOffice2Icon style={{ width: 15, opacity: 0.65 }} />
@@ -3162,7 +3427,9 @@ const NouvelleDemandeePage: React.FC = () => {
                                         ),
                                       }}
                                       value={selectedPermisMeta[num]?.lieu_obtention ?? ''}
-                                      onChange={(e) => updatePermisMeta(num, 'lieu_obtention', e.target.value)}
+                                      onChange={(e) => {
+                                        if (!isHistoricalMetadataReadonly) updatePermisMeta(num, 'lieu_obtention', e.target.value);
+                                      }}
                                     />
                                   </Grid>
                                 </Grid>
@@ -3178,14 +3445,21 @@ const NouvelleDemandeePage: React.FC = () => {
               {selectedPermisNumbers.length > 0 && !permisVerified && (
                 <Box sx={{ mt: 1.5 }}>
                   <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
-                    Le permis principal (référentiel et champs permis du dossier) suit la priorité B puis C, D, E, F. Le compte candidat est pré-rempli uniquement à partir des permis retournés par la recherche (pas le B saisi à la main).
+                    {requiresNumeroOriginePermis
+                      ? 'Fiche d’enregistrement (format 5 chiffres + X + 5 chiffres) : le numéro avec X est conservé intact, et la dernière catégorie déterminera le référentiel.'
+                      : 'Règle DUPLICATA : les catégories C, D, E exigent un permis B présent dans l’historique (F, A1, A autorisées sans B).'}
                   </Typography>
-                  {selectedNeedB && !selectedHasB && (
-                    <Alert severity="warning" sx={{ mt: 1.5 }}>
-                      Les categories C, D, E ou F exigent un permis B. Aucun permis B n'a ete retrouve: renseignez-le ci-dessous.
+                  {isManagedDuplicataCircuit && selectedNeedB && !selectedHasBInHistory && (
+                    <Alert severity="error" sx={{ mt: 1.5 }}>
+                      Facteur bloquant : les catégories C, D et E ne peuvent pas être présentes sans permis B dans l’historique (h_permis).
                     </Alert>
                   )}
-                  {selectedNeedB && !selectedHasB && (
+                  {!isManagedDuplicataCircuit && selectedNeedB && !selectedHasB && (
+                    <Alert severity="warning" sx={{ mt: 1.5 }}>
+                      Les categories C, D ou E exigent un permis B. Aucun permis B n&apos;a ete retrouve: renseignez-le ci-dessous.
+                    </Alert>
+                  )}
+                  {!isManagedDuplicataCircuit && selectedNeedB && !selectedHasB && (
                     <Paper variant="outlined" sx={{ mt: 1.5, p: 1.5, borderStyle: 'dashed', borderColor: 'warning.main' }}>
                       <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
                         Renseignement manuel du permis B (obligatoire)
@@ -3267,17 +3541,13 @@ const NouvelleDemandeePage: React.FC = () => {
                       {selectedAutoEcoleName || (state.auto_ecole_id ? state.auto_ecole_id : '— en cours…')}
                     </Typography>
                     <Typography variant="body2">
-                      <strong>Formation :</strong>{' '}
-                      {selectedFormationName || (state.formation_id ? state.formation_id : '— en cours…')}
-                    </Typography>
-                    <Typography variant="body2">
                       <strong>Référentiel :</strong>{' '}
                       {selectedReferencielName || principalPermisCategorie || (state.referenciel_id ? state.referenciel_id : '—')}
                     </Typography>
                   </Stack>
-                  {!state.auto_ecole_id || !state.formation_id || !state.referenciel_id ? (
+                  {!state.auto_ecole_id || !state.referenciel_id ? (
                     <Alert severity="warning" sx={{ mt: 1 }}>
-                      Attribution incomplète : vérifiez que l&apos;auto-école CNEPC et une formation « Permis {principalPermisCategorie || 'B'} » existent dans le référentiel, ou sélectionnez-les manuellement à l&apos;étape « Finalisation ».
+                      Attribution incomplète : vérifiez que l&apos;auto-école CNEPC et la dernière catégorie (« Permis {principalPermisCategorie || 'B'} ») sont bien renseignées.
                     </Alert>
                   ) : null}
                 </Paper>
@@ -3322,8 +3592,40 @@ const NouvelleDemandeePage: React.FC = () => {
                             value: e.target.value.toUpperCase(),
                           })
                         }
-                        helperText="Ce numéro sera envoyé dans le champ numero_origine_permis."
+                        helperText="Obligatoire pour DUPLICATA FICHE D’ENREGISTREMENT (format libre selon le pays d’obtention)."
                       />
+                    </Grid>
+                  </Grid>
+                </Paper>
+              )}
+              {isManagedDuplicataCircuit && permisVerified && !editionUxUnlocked && (
+                <Paper variant="outlined" sx={{ mt: 2, p: 1.5, borderColor: 'primary.light' }}>
+                  <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
+                    Étape 5 — Sélection de la dernière catégorie du permis
+                  </Typography>
+                  <Grid container spacing={1.5}>
+                    <Grid item xs={12} sm={6}>
+                      <TextField
+                        select
+                        required
+                        fullWidth
+                        size="small"
+                        label="Dernière catégorie (depuis l’historique)"
+                        value={state.permis.derniere_categorie}
+                        onChange={(e) => handleDerniereCategorieChange(e.target.value)}
+                        helperText={
+                          availableDerniereCategories.length > 0
+                            ? 'Seules les catégories présentes dans h_permis / h_e_permis sont acceptées par le serveur.'
+                            : 'Aucune catégorie historique détectée.'
+                        }
+                      >
+                        <MenuItem value="">-- Sélectionner la dernière catégorie --</MenuItem>
+                        {availableDerniereCategories.map((cat) => (
+                          <MenuItem key={cat.code} value={cat.code}>
+                            {cat.libelle || `Catégorie ${cat.code}`}
+                          </MenuItem>
+                        ))}
+                      </TextField>
                     </Grid>
                   </Grid>
                 </Paper>
@@ -3335,8 +3637,9 @@ const NouvelleDemandeePage: React.FC = () => {
                     size="small"
                     disabled={
                       selectedPermisNumbers.length === 0 ||
-                      !selectedPermisPeriodComplete ||
-                      (selectedNeedB && !selectedHasB && !manualPermisBComplete)
+                      (!isManagedDuplicataCircuit && !selectedPermisPeriodComplete) ||
+                      (isManagedDuplicataCircuit && selectedNeedB && !selectedHasBInHistory) ||
+                      (!isManagedDuplicataCircuit && selectedNeedB && !selectedHasB && !manualPermisBComplete)
                     }
                     onClick={handleConfirmPermisSelection}
                   >
@@ -3354,8 +3657,8 @@ const NouvelleDemandeePage: React.FC = () => {
       {state.is_nouveau_permis && (
         <Paper variant="outlined" sx={{ mb: 2.5, p: 2, opacity: canEditSection3 ? 1 : 0.7 }}>
           <Box sx={{ mb: 2 }}>
-            <SectionTitle num={3} title="Auto-école et formation"
-              subtitle={formations.find((f) => f.id === state.formation_id)?.type_permis?.libelle ?? autoEcoles.find((a) => a.id === state.auto_ecole_id)?.nom_auto_ecole ?? 'Sélectionnez une auto-école et une formation'}
+            <SectionTitle num={3} title="Auto-école"
+              subtitle={autoEcoles.find((a) => a.id === state.auto_ecole_id)?.nom_auto_ecole ?? 'Sélectionnez une auto-école'}
               complete={c3} icon={BuildingOffice2Icon} />
           </Box>
           {!canEditSection3 && (
@@ -3372,21 +3675,6 @@ const NouvelleDemandeePage: React.FC = () => {
                   {autoEcoles.map((ae) => <MenuItem key={ae.id} value={ae.id}>{ae.nom_auto_ecole}</MenuItem>)}
                 </TextField>
               </Grid>
-              {state.auto_ecole_id && (
-                <Grid item xs={12}>
-                  <TextField select label="Formation" required size="small" fullWidth value={state.formation_id}
-                    disabled={loadingFormations} onChange={(e) => dispatch({ type: 'SET_FORMATION', id: e.target.value })}
-                    InputProps={loadingFormations ? { endAdornment: <CircularProgress size={16} /> } : undefined}>
-                    <MenuItem value="">-- Choisir --</MenuItem>
-                    {formations.map((f) => (
-                      <MenuItem key={f.id} value={f.id}>
-                        {f.type_permis?.libelle ?? f.type_permis?.code ?? f.id}
-                        {f.montant != null && ` — ${f.montant} FCFA`}
-                      </MenuItem>
-                    ))}
-                  </TextField>
-                </Grid>
-              )}
               {referentiels.length > 0 && (
                 <Grid item xs={12}>
                   <TextField select label="Référentiel (optionnel)" size="small" fullWidth value={state.referenciel_id}
@@ -3458,7 +3746,9 @@ const NouvelleDemandeePage: React.FC = () => {
             <Box>
               {permisIdentitySource && (
                 <Alert severity="info" sx={{ mb: 2 }} icon={<ShieldCheckIcon style={{ width: 18 }} />}>
-                  Les champs ont été pré-remplis depuis les données d&apos;un permis trouvé en base (recherche API), et non depuis le permis principal éventuellement saisi manuellement.
+                  {isHistoricalIdentityLocked
+                    ? 'Les champs d’identité issus de h_permis / h_e_permis sont verrouillés en lecture seule (modifiables uniquement via le sous-circuit Mise à jour).'
+                    : "Les champs ont été pré-remplis depuis les données d'un permis trouvé en base (recherche API)."}
                 </Alert>
               )}
               <Typography variant="subtitle2" fontWeight={600} mb={1.5} color="text.secondary">Informations personnelles</Typography>
@@ -3469,13 +3759,18 @@ const NouvelleDemandeePage: React.FC = () => {
                   { field: 'email' as const, label: 'Email', type: 'email' },
                   { field: 'telephone' as const, label: 'Téléphone', required: true },
                   { field: 'adresse' as const, label: 'Adresse', required: true },
-                ] as { field: keyof typeof state.personne; label: string; required?: boolean; type?: string }[]).map(({ field, label, required, type }) => (
-                  <Grid item xs={12} sm={6} key={field}>
-                    <TextField label={label} required={required} size="small" fullWidth type={type}
-                      value={state.personne[field]}
-                      onChange={(e) => dispatch({ type: 'SET_PERSONNE', field, value: e.target.value })} />
-                  </Grid>
-                ))}
+                ] as { field: keyof typeof state.personne; label: string; required?: boolean; type?: string }[]).map(({ field, label, required, type }) => {
+                  const lockField = isHistoricalIdentityLocked && (field === 'nom' || field === 'prenom');
+                  return (
+                    <Grid item xs={12} sm={6} key={field}>
+                      <TextField label={label} required={required} size="small" fullWidth type={type}
+                        InputProps={{ readOnly: lockField }}
+                        helperText={lockField ? 'Lecture seule depuis h_permis' : undefined}
+                        value={state.personne[field]}
+                        onChange={(e) => { if (!lockField) dispatch({ type: 'SET_PERSONNE', field, value: e.target.value }); }} />
+                    </Grid>
+                  );
+                })}
                 <Grid item xs={12} sm={6}>
                   <Tooltip title="Mot de passe auto-généré">
                     <TextField label="Mot de passe (auto-généré)" size="small" fullWidth value={state.personne.password}
@@ -3495,14 +3790,18 @@ const NouvelleDemandeePage: React.FC = () => {
               <Typography variant="subtitle2" fontWeight={600} mb={1.5} color="text.secondary">Profil candidat</Typography>
               <Grid container spacing={2}>
                 <Grid item xs={12} sm={6}>
-                  <TextField label="Date de naissance" type="date" required size="small" fullWidth InputLabelProps={{ shrink: true }}
+                  <TextField label="Date de naissance" type="date" required={!isHistoricalIdentityLocked} size="small" fullWidth InputLabelProps={{ shrink: true }}
+                    InputProps={{ readOnly: isHistoricalIdentityLocked }}
+                    helperText={isHistoricalIdentityLocked ? 'Lecture seule depuis h_permis' : undefined}
                     value={state.candidat.date_naissance}
-                    onChange={(e) => dispatch({ type: 'SET_CANDIDAT_FIELD', field: 'date_naissance', value: e.target.value })} />
+                    onChange={(e) => { if (!isHistoricalIdentityLocked) dispatch({ type: 'SET_CANDIDAT_FIELD', field: 'date_naissance', value: e.target.value }); }} />
                 </Grid>
                 <Grid item xs={12} sm={6}>
                   <TextField label="Lieu de naissance" size="small" fullWidth
+                    InputProps={{ readOnly: isHistoricalIdentityLocked }}
+                    helperText={isHistoricalIdentityLocked ? 'Lecture seule depuis h_permis' : undefined}
                     value={state.candidat.lieu_naissance}
-                    onChange={(e) => dispatch({ type: 'SET_CANDIDAT_FIELD', field: 'lieu_naissance', value: e.target.value })} />
+                    onChange={(e) => { if (!isHistoricalIdentityLocked) dispatch({ type: 'SET_CANDIDAT_FIELD', field: 'lieu_naissance', value: e.target.value }); }} />
                 </Grid>
                 <Grid item xs={12} sm={6}>
                   <TextField select label="Genre" required size="small" fullWidth value={state.candidat.genre}
@@ -3513,7 +3812,9 @@ const NouvelleDemandeePage: React.FC = () => {
                 </Grid>
                 <Grid item xs={12} sm={6}>
                   <TextField label="Nationalité" size="small" fullWidth value={state.candidat.nationalite}
-                    onChange={(e) => dispatch({ type: 'SET_CANDIDAT_FIELD', field: 'nationalite', value: e.target.value })} />
+                    InputProps={{ readOnly: isHistoricalIdentityLocked }}
+                    helperText={isHistoricalIdentityLocked ? 'Lecture seule depuis h_permis' : undefined}
+                    onChange={(e) => { if (!isHistoricalIdentityLocked) dispatch({ type: 'SET_CANDIDAT_FIELD', field: 'nationalite', value: e.target.value }); }} />
                 </Grid>
                 <Grid item xs={12} sm={6}>
                   <TextField select label="Type de pièce" size="small" fullWidth value={state.candidat.type_piece}
@@ -3598,6 +3899,7 @@ const NouvelleDemandeePage: React.FC = () => {
           setPermisSuggestions([]);
           setSelectedPermisNumbers([]);
           setSelectedPermisMeta({});
+          setServerCreationMeta(null);
           setManualPermisB({ numero_permis: '', date_obtention: '', date_validite: '', lieu_obtention: '' });
           setPermisParts(EMPTY_PARTS);
         }}

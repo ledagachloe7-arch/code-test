@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Box, Button, Typography, Alert } from '@mui/material';
 import { ArrowBack, ArrowForward } from '@mui/icons-material';
 import { useCreateDossier } from '../../contexts/CreateDossierContext';
-import { buildNumeroPermis } from '../../forms/utils';
+import { buildNumeroPermis, checkIsDuplicata, containsPermisLetterX, isFicheEnregistrementNumeroFormat } from '../../forms/utils';
 import { NumeroPermisStep } from '../../forms/steps';
 
 interface NumeroPermisPageProps {
@@ -12,6 +12,10 @@ interface NumeroPermisPageProps {
 
 const NumeroPermisPage: React.FC<NumeroPermisPageProps> = ({ onNext, onBack }) => {
   const {
+    selectedTypeDemande,
+    isNouveauPermis,
+    numeroPermis,
+    permisData,
     numeroPermisParts,
     permisFormat,
     isFicheEnregistre,
@@ -59,10 +63,28 @@ const NumeroPermisPage: React.FC<NumeroPermisPageProps> = ({ onNext, onBack }) =
     });
   }, [numeroPermisParts.categorie, availableCategories, permisPrincipalVerified]);
 
+  const isDuplicataRose = !isNouveauPermis && Boolean(selectedTypeDemande && checkIsDuplicata(selectedTypeDemande.name));
+  const isManagedDuplicataCircuit = !isNouveauPermis && (isFicheEnregistre || isDuplicataRose);
+
   const mustFillIdentityBeforeNext = stepValidation.identityRequired && !stepValidation.identityComplete;
   const mustCompleteAllChecksBeforeNext = !stepValidation.isStepValid;
 
   const handleNext = () => {
+    const resolvedNumero = (permisData.numero_permis || numeroPermis || buildNumeroPermis(numeroPermisParts, permisFormat))
+      .replace(/-/g, '')
+      .trim()
+      .toUpperCase();
+
+    if (isFicheEnregistre && !isFicheEnregistrementNumeroFormat(resolvedNumero)) {
+      setError('Pour une fiche d’enregistrement, le numéro doit impérativement respecter le format 5 chiffres + X + 5 chiffres (ex: 19991X00004).');
+      return;
+    }
+
+    if (isDuplicataRose && containsPermisLetterX(resolvedNumero)) {
+      setError('Un numéro contenant la lettre X est interdit pour un DUPLICATA (Permis rose).');
+      return;
+    }
+
     // Si plusieurs catégories sont disponibles et que le permis est vérifié, s'assurer qu'une catégorie est sélectionnée
     if (availableCategories.length > 1 && permisPrincipalVerified && !numeroPermisParts.categorie) {
       setError('Veuillez sélectionner une catégorie de permis avant de continuer');
@@ -125,6 +147,8 @@ const NumeroPermisPage: React.FC<NumeroPermisPageProps> = ({ onNext, onBack }) =
         <NumeroPermisStep
           numeroPermisParts={numeroPermisParts}
           isFicheEnregistre={isFicheEnregistre}
+          isManagedDuplicataCircuit={isManagedDuplicataCircuit}
+          readonlyIdentity={isManagedDuplicataCircuit}
           loading={false}
           format={permisFormat}
           availableCategories={availableCategories}

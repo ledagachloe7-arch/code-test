@@ -175,7 +175,7 @@ class ReferentielController extends Controller
             $referentiel = Referentiel::create($data);
 
             DB::commit();
-            Cache::tags(['referentiels'])->flush();
+            $this->flushReferentielAndWorkflowCaches($referentiel->type_ref);
 
             return response()->json([
                 'success' => true,
@@ -266,7 +266,7 @@ class ReferentielController extends Controller
             $referentiel->update($request->validated());
 
             DB::commit();
-            Cache::tags(['referentiels'])->flush();
+            $this->flushReferentielAndWorkflowCaches($referentiel->type_ref);
 
             Log::info('Référentiel mis à jour', ['referentiel_id' => $id]);
 
@@ -310,10 +310,11 @@ class ReferentielController extends Controller
             DB::beginTransaction();
 
             $referentiel = Referentiel::with(['typeDemande', 'typePermis', 'parent', 'children'])->findOrFail($id);
+            $typeRef = $referentiel->type_ref;
             $referentiel->delete();
 
             DB::commit();
-            Cache::tags(['referentiels'])->flush();
+            $this->flushReferentielAndWorkflowCaches($typeRef);
 
             Log::info('Référentiel supprimé', ['referentiel_id' => $id]);
 
@@ -330,6 +331,21 @@ class ReferentielController extends Controller
                 'message' => 'Erreur lors de la suppression.',
                 'error' => config('app.debug') ? $e->getMessage() : null
             ], 500);
+        }
+    }
+
+    private function flushReferentielAndWorkflowCaches(?string $typeRef): void
+    {
+        Cache::tags(['referentiels'])->flush();
+
+        if (strtolower(trim((string) $typeRef)) === 'tarif_sous_circuit') {
+            foreach (['circuits', 'dossiers'] as $tag) {
+                try {
+                    Cache::tags([$tag])->flush();
+                } catch (\Throwable) {
+                    // Ignorer si un tag n'est pas supporté
+                }
+            }
         }
     }
 }

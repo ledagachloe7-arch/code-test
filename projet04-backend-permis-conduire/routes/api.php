@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\DocumentController;
 use App\Http\Controllers\Api\AutoEcoleController;
 use App\Http\Controllers\Api\TransitionController;
 use App\Http\Controllers\Api\ReferentielController;
+use App\Http\Controllers\Api\DossierWorkflowController;
 use App\Http\Controllers\Api\RoleHasPermissionController;
 use App\Http\Controllers\Api\JournalTransitionController;
 use App\Http\Controllers\Api\FormationAutoEcoleController;
@@ -207,6 +208,7 @@ Route::middleware(['auth.token'])->group(function () {
     Route::delete('/formations/{formation}', [FormationAutoEcoleController::class, 'destroy']);
 
     // Dossiers
+    Route::post('/dossiers/creation/verifier-permis', [DossierController::class, 'verifierPermisCreation'])->name('dossiers.creation.verifier-permis');
     Route::post('/dossiers', [DossierController::class, 'store']);
     Route::put('/dossiers/{dossier}', [DossierController::class, 'update']);
     Route::patch('/dossiers/{dossier}', [DossierController::class, 'update']);
@@ -216,6 +218,13 @@ Route::middleware(['auth.token'])->group(function () {
     Route::post('/dossiers/{dossier}/carte-remise-candidat', [DossierController::class, 'confirmerCarteRemiseAuCandidat'])->name('dossiers.carte-remise-candidat');
     Route::post('/dossiers/{dossier}/valider', [DossierController::class, 'valider'])->name('dossiers.valider');
     Route::get('/dossiers/{dossier}/complet', [DossierController::class, 'complet'])->name('dossiers.complet');
+    Route::get('/dossiers/{dossier}/workflow-state', [DossierWorkflowController::class, 'state'])->name('dossiers.workflow.state');
+    Route::post('/dossiers/{dossier}/workflow/transitions', [DossierWorkflowController::class, 'transition'])->name('dossiers.workflow.transition');
+    Route::post('/dossiers/{dossier}/workflow/sous-circuits/integrer', [DossierWorkflowController::class, 'integrerSousCircuits'])->name('dossiers.workflow.sous-circuits.integrer');
+    Route::post('/dossiers/{dossier}/workflow/mise-a-jour', [DossierWorkflowController::class, 'miseAJour'])->name('dossiers.workflow.mise-a-jour');
+    Route::post('/dossiers/{dossier}/workflow/renouvellement', [DossierWorkflowController::class, 'renouvellement'])->name('dossiers.workflow.renouvellement');
+    Route::post('/dossiers/{dossier}/workflow/finaliser-cneddt', [DossierWorkflowController::class, 'finaliserCneddt'])->name('dossiers.workflow.finaliser-cneddt');
+    Route::post('/dossiers/{dossier}/workflow/override', [DossierWorkflowController::class, 'override'])->name('dossiers.workflow.override');
     Route::post('/dossiers/transfert', [DossierController::class, 'transfert'])->name('dossier.transfert');
     Route::post('/dossiers/{dossier}/open', [DossierController::class, 'open'])->name('dossiers.open');
     Route::post('/dossiers/{dossier}/close', [DossierController::class, 'close'])->name('dossiers.close');
@@ -378,7 +387,7 @@ Route::prefix('workflow')->group(function () {
 
     // ETAPES
     Route::apiResource('etapes', EtapeController::class);
-    Route::post('/etapes/transitions', [EtapeController::class, 'moveModel']);
+    Route::post('/etapes/transitions', [EtapeController::class, 'moveModel'])->middleware('auth.token');
 
 
     // TRANSITIONS Ok

@@ -169,15 +169,16 @@ XML;
             ];
         }
 
-        $dossier->load(['formation']);
+        $dossier->load(['formation', 'referentiel', 'circuit']);
 
-        if ($montant === null && $dossier->formation) {
-            $montant = (float) $dossier->formation->montant;
+        if ($montant === null) {
+            $facture = app(WorkflowService::class)->calculerFacture($dossier);
+            $montant = (float) ($facture['total_montant'] ?? 0);
         }
-        if ($montant === null || $montant <= 0) {
+        if ($montant <= 0) {
             return [
                 'success' => false,
-                'message' => 'Montant invalide ou absent (formation sans montant).',
+                'message' => 'Montant invalide ou absent (base du dossier et sous-circuits sans tarif).',
             ];
         }
 

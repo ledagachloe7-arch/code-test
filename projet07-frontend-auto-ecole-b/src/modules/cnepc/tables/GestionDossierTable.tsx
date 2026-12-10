@@ -64,6 +64,8 @@ import { getTypeDemandeDisplayName } from '../pages/UsagerDossierPage/utils';
 import { statutService } from '../../statut/services/statut.service';
 import type { Statut } from '../../statut/types/statut';
 import { ROUTES } from '../../../shared/constants';
+import { useUserRole } from '../../reception/hooks/useUserRole';
+import { isAdminRole } from '../../reception/utils/roleHelpers';
 
 interface GestionDossierTableProps {
   refreshTrigger?: number;
@@ -71,6 +73,8 @@ interface GestionDossierTableProps {
 
 const GestionDossierTable: React.FC<GestionDossierTableProps> = ({ refreshTrigger }) => {
   const navigate = useNavigate();
+  const userRole = useUserRole();
+  const isAdmin = isAdminRole(userRole);
   const [dossiers, setDossiers] = useState<Dossier[]>([]);
   const [allDossiers, setAllDossiers] = useState<Dossier[]>([]); // Tous les dossiers chargés (pour filtrage frontend)
   const [loading, setLoading] = useState(false);
@@ -537,6 +541,10 @@ const GestionDossierTable: React.FC<GestionDossierTableProps> = ({ refreshTrigge
 
   // Actions du menu
   const handleEdit = () => {
+    if (!isAdmin) {
+      handleMenuClose();
+      return;
+    }
     const dossier = dossiers.find((d) => d.id === selectedRowId);
     if (!dossier) {
       handleMenuClose();
@@ -1293,7 +1301,11 @@ const GestionDossierTable: React.FC<GestionDossierTableProps> = ({ refreshTrigge
             {openingDossierId === selectedRowId ? 'Redirection…' : 'Traiter en réception'}
           </ListItemText>
         </MenuItem>
-        <MenuItem onClick={handleEdit}>
+        <MenuItem
+          onClick={handleEdit}
+          disabled={!isAdmin}
+          title={!isAdmin ? 'Réservé aux administrateurs' : undefined}
+        >
           <ListItemIcon>
             <Edit fontSize="small" />
           </ListItemIcon>

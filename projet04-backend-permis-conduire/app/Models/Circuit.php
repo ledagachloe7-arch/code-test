@@ -2,19 +2,36 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\FlushesCacheTags;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Circuit extends Model
 {
-    use HasFactory, HasUuids;
+    use FlushesCacheTags, HasFactory, HasUuids;
+
+    /**
+     * @return list<string>
+     */
+    protected static function cacheTagsToFlush(): array
+    {
+        return ['circuits', 'etapes', 'transitions'];
+    }
+
+    public const TYPE_PRINCIPAL = 'PRINCIPAL';
+    public const TYPE_SOUS_CIRCUIT = 'SOUS_CIRCUIT';
 
     protected $table = 'circuits';
     protected $fillable = [
+        'parent_circuit_id',
+        'code',
         'libelle',
         'actif',
+        'type_circuit',
+        'sous_circuit_scope',
         'nom_entite',
         'nationalite', //string
         'type_permis' //string
@@ -24,9 +41,19 @@ class Circuit extends Model
     ];
 
     // Relations
-    public function etapes():HasMany
+    public function parentCircuit(): BelongsTo
     {
-        return $this->hasMany(Etape::class);
+        return $this->belongsTo(Circuit::class, 'parent_circuit_id');
+    }
+
+    public function sousCircuits(): HasMany
+    {
+        return $this->hasMany(Circuit::class, 'parent_circuit_id');
+    }
+
+    public function etapes(): HasMany
+    {
+        return $this->hasMany(Etape::class)->orderBy('ordre')->orderBy('created_at');
     }
 
     // Relations

@@ -10,6 +10,7 @@ export interface NumeroPermisParts {
 export interface PermisData {
   numero_permis: string;
   numero_origine_permis: string;
+  derniere_categorie?: string;
   lieu_de_dobtention_du_permis: string;
   date_de_dobtention_du_permis: string;
   date_de_delivrance_du_permis: string;

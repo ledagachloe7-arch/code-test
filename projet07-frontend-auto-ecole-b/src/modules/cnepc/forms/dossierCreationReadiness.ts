@@ -10,6 +10,8 @@ import {
   validateNumeroPermisFormat,
   checkIsFicheEnregistre,
   checkIsDuplicata,
+  isFicheEnregistrementNumeroFormat,
+  containsPermisLetterX,
 } from './utils';
 import { isFormationTypeC } from '../contexts/CreateDossierUtils';
 import type { Formation } from '../services';
@@ -51,12 +53,14 @@ export function textImpliesPermisCDE(text: string): boolean {
     .toUpperCase()
     .normalize('NFD')
     .replace(/\p{M}/gu, '');
-  if (/\bPERMIS\s*[-_]?\s*(C|D|E|F)\b/.test(u)) return true;
-  if (/\b(CAT|CATÉGORIE|CATEGORIE|CLASSE|TYPE)\s*\.?\s*(C|D|E|F)\b/.test(u)) return true;
+  if (/\bPERMIS\s*[-_]?\s*(C|D|E)\b/.test(u)) return true;
+  if (/\b(CAT|CATÉGORIE|CATEGORIE|CLASSE|TYPE)\s*\.?\s*(C|D|E)\b/.test(u)) return true;
+
   const tokens = u.split(/[^A-Z0-9]+/).filter(Boolean);
   for (const t of tokens) {
-    if (t === 'C' || t === 'D' || t === 'E' || t === 'F') return true;
-    if (/^(C|D|E|F)\d$/.test(t)) return true;
+    if (t === 'C' || t === 'D' || t === 'E') return true;
+    if (/^(C|D|E)\d$/.test(t)) return true;
+
     if (t === 'CE' || t === 'EC') return true;
   }
   return false;
@@ -208,13 +212,6 @@ export function validateDossierCreationReadiness(rawInput: DossierCreationReadin
     if (!trim(input.formationData.formation_id)) {
       errors.push('formation_id manquant');
     }
-  } else {
-    if (!input.selectedAutoEcole?.id) {
-      errors.push('auto_ecole_id manquant (sélectionnez l’auto-école CNEPC à la finalisation)');
-    }
-    if (!trim(input.formationData.formation_id)) {
-      errors.push('formation_id manquant (sélectionnez la formation à la finalisation)');
-    }
   }
   if (input.formationData.commentaires === undefined || input.formationData.commentaires === null) {
     errors.push('commentaires manquant');
@@ -234,8 +231,10 @@ export function validateDossierCreationReadiness(rawInput: DossierCreationReadin
       (textImpliesPermisCDE(ref.libelle || '') || textImpliesPermisCDE(ref.code || ''));
     const principalCde = principalCategorieImpliesCDE(trim(input.numeroPermisParts?.categorie));
     const cde = referentielCde || principalCde;
+    const isManagedCircuit = input.isFicheEnregistre || checkIsDuplicata(input.typeDemandeName ?? '');
+    const origineCouvreExigenceB = !isManagedCircuit && hasOrigineDocumentaireSaisi(input);
     /** Avec permis d'origine renseigné, le « B » attendu est documenté par ce numéro — pas besoin d’une ligne B distincte dans le modal */
-    const origineCouvreExigenceB = hasOrigineDocumentaireSaisi(input);
+
     if (cde && !dataCategorieIncludesPermisB(input.dataCategorie) && !origineCouvreExigenceB) {
       errors.push(
         'Permis B manquant dans la sélection des permis (étape « Numéro de permis »). Pour une demande en catégorie C, D, E ou F, vous devez cocher la ligne du permis B dans le modal de sélection ou renseigner le numéro de permis d’origine (permis B). Si vous ne disposez pas du permis B, rendez-vous au CNEPC ou rapprochez-vous des services des transports compétents pour l’obtenir.'
@@ -260,6 +259,10 @@ export function validateDossierCreationReadiness(rawInput: DossierCreationReadin
     const num = resolveNumeroPermisPrincipal(input);
     if (!num) {
       errors.push('numero_permis manquant');
+    } else if (input.isFicheEnregistre && !isFicheEnregistrementNumeroFormat(num)) {
+      errors.push('numero_permis : format 5 chiffres + X + 5 chiffres requis (ex: 19991X00004)');
+    } else if (checkIsDuplicata(input.typeDemandeName ?? '') && containsPermisLetterX(num)) {
+      errors.push('numero_permis : un permis contenant X est interdit pour DUPLICATA');
     } else if (!shouldRelaxPrincipalNumeroPermisCheck(input) && !permisPassesFormatCheck(num, input.permisFormat)) {
       errors.push('numero_permis : format invalide');
     }
@@ -273,13 +276,14 @@ export function validateDossierCreationReadiness(rawInput: DossierCreationReadin
       }
     }
 
-    if (!trim(input.permisData.lieu_de_dobtention_du_permis)) {
+    const isManagedCircuitForDates = input.isFicheEnregistre || checkIsDuplicata(input.typeDemandeName ?? '');
+    if (!isManagedCircuitForDates && !trim(input.permisData.lieu_de_dobtention_du_permis)) {
       errors.push('lieu_de_dobtention_du_permis manquant');
     }
-    if (!trim(input.permisData.date_de_dobtention_du_permis)) {
+    if (!isManagedCircuitForDates && !trim(input.permisData.date_de_dobtention_du_permis)) {
       errors.push('date_de_dobtention_du_permis manquant');
     }
-    if (!trim(input.permisData.date_de_delivrance_du_permis)) {
+    if (!isManagedCircuitForDates && !trim(input.permisData.date_de_delivrance_du_permis)) {
       errors.push('date_de_delivrance_du_permis manquant');
     }
   } else if (formationTypeC) {

@@ -211,17 +211,17 @@ export class GestionDossierService {
   }
 
   /**
-   * Change le statut d'un dossier
+   * Change le statut d'un dossier via l'endpoint d'override workflow (réservé aux rôles habilités bypass).
    */
   async updateDossierStatut(
     id: string,
-    statut: 'en_attente' | 'en_cours' | 'valide' | 'rejete' | 'transmis' | 'Cnepc',
+    statut: 'en_attente' | 'en_cours' | 'valide' | 'rejete' | 'transmis' | 'Cnepc' | string,
     commentaires?: string
   ): Promise<GestionDossierResponse> {
     try {
-      const response = await axiosClient.patch(`/dossiers/${id}/statut`, {
+      const response = await axiosClient.post(`/dossiers/${id}/workflow/override`, {
         statut,
-        commentaires,
+        commentaire: commentaires,
       });
       return response.data;
     } catch (error: any) {

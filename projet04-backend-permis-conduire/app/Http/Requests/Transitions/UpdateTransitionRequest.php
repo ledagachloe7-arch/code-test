@@ -2,7 +2,9 @@
 
 namespace App\Http\Requests\Transitions;
 
+use App\Models\Etape;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Validator;
 
 class UpdateTransitionRequest extends FormRequest
 {
@@ -13,15 +15,42 @@ class UpdateTransitionRequest extends FormRequest
 
     public function rules(): array
     {
-        $transitionId = $this->route('transition')->id;
+        $transition = $this->route('transition');
+        $transitionId = is_object($transition) ? $transition->id : $transition;
 
         return [
             'code' => 'sometimes|string|max:50|unique:transitions,code,' . $transitionId,
             'libelle' => 'sometimes|string|max:255',
+            'type' => 'sometimes|string|in:STANDARD,RETOUR,SEND_CNEDDT,BRANCH_SUB_CIRCUIT,RETURN_PARENT',
+            'condition' => 'nullable|array',
+            'actions' => 'nullable|array',
             'source_etape_id' => 'sometimes|exists:etapes,id',
             'cible_etape_id' => 'sometimes|exists:etapes,id|different:source_etape_id',
             'circuit_id' => 'required|uuid|exists:circuits,id',
         ];
+    }
+
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator) {
+            if ($validator->errors()->any()) {
+                return;
+            }
+            $transition = $this->route('transition');
+            $circuitId = $this->input('circuit_id', is_object($transition) ? $transition->circuit_id : null);
+            $sourceId = $this->input('source_etape_id', is_object($transition) ? $transition->source_etape_id : null);
+            $cibleId = $this->input('cible_etape_id', is_object($transition) ? $transition->cible_etape_id : null);
+
+            $source = $sourceId ? Etape::find($sourceId) : null;
+            $cible = $cibleId ? Etape::find($cibleId) : null;
+
+            if ($source && $circuitId && $source->circuit_id !== $circuitId) {
+                $validator->errors()->add('source_etape_id', "L'étape source n'appartient pas au circuit spécifié.");
+            }
+            if ($cible && $circuitId && $cible->circuit_id !== $circuitId) {
+                $validator->errors()->add('cible_etape_id', "L'étape cible n'appartient pas au circuit spécifié.");
+            }
+        });
     }
 
     public function messages(): array

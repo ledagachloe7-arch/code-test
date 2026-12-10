@@ -1,18 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Grid, Typography, TextField, Box, FormControl, FormLabel, RadioGroup, FormControlLabel, Radio, Button, Dialog, DialogTitle, DialogContent, DialogActions, List, ListItem, ListItemButton, ListItemText, ListItemIcon, Chip } from '@mui/material';
+import { Grid, Typography, TextField, Box, Button, Dialog, DialogTitle, DialogContent, DialogActions, List, ListItem, ListItemButton, ListItemText, ListItemIcon, Chip, Radio } from '@mui/material';
 import { CheckCircle, Info, Warning, Assignment } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import { NumeroPermisParts, PermisFormatType } from '../types';
-import { buildNumeroOriginePermis, parseNumeroOriginePermisToParts } from '../utils';
+import { buildNumeroOriginePermis } from '../utils';
 import { PermisFromApi } from './NumeroPermisStep';
 
 interface PermisOrigineStepProps {
   numeroOriginePermisParts: NumeroPermisParts;
   loading: boolean;
-  permisOrigineFormat: PermisFormatType;
+  permisOrigineFormat?: PermisFormatType;
   /** Lieu d'origine (lieu_origine de l'API) */
   lieuOrigine?: string;
-  /** Numéro de permis d'origine renvoyé par l'API (NumeroPermisStep) — utilisé pour pré-remplir avec le bon format (PERM ou standard) */
+  /** Numéro de permis d'origine renvoyé par l'API (NumeroPermisStep) */
   numeroOriginePermis?: string;
   verifyingPermis?: boolean;
   permisVerified?: boolean;
@@ -21,15 +21,21 @@ interface PermisOrigineStepProps {
   /** Liste des permis de l'usager (issus de NumeroPermisStep) pour pré-sélection du permis d'origine */
   permisListForSelection?: PermisFromApi[] | null;
   onNumeroOriginePermisPartsChange: (parts: NumeroPermisParts) => void;
-  onPermisOrigineFormatChange: (format: PermisFormatType) => void;
+  onPermisOrigineFormatChange?: (format: PermisFormatType) => void;
+  onNumeroOrigineChange?: (numero: string) => void;
   onLieuOrigineChange?: (lieu: string) => void;
   onVerifyPermis?: () => void;
+  /** Cas Fiche d'Enregistrement : catégories détenues par l'usager (A, B, C, E...) et leurs codifications */
+  isFicheEnregistre?: boolean;
+  categoriesForCodification?: string[];
+  codificationsByCategorie?: Record<string, string>;
+  onCodificationChange?: (categorie: string, code: string) => void;
 }
 
 export const PermisOrigineStep: React.FC<PermisOrigineStepProps> = ({
   numeroOriginePermisParts,
   loading,
-  permisOrigineFormat,
+  permisOrigineFormat = 'op',
   lieuOrigine = '',
   numeroOriginePermis,
   verifyingPermis: _verifyingPermis = false,
@@ -39,14 +45,34 @@ export const PermisOrigineStep: React.FC<PermisOrigineStepProps> = ({
   permisListForSelection = null,
   onNumeroOriginePermisPartsChange,
   onPermisOrigineFormatChange,
+  onNumeroOrigineChange,
   onLieuOrigineChange,
   onVerifyPermis: _onVerifyPermis,
+  isFicheEnregistre = false,
+  categoriesForCodification = [],
+  codificationsByCategorie = {},
+  onCodificationChange,
 }) => {
-  const numPermisOrigineComplet = buildNumeroOriginePermis(numeroOriginePermisParts, permisOrigineFormat);
+  const numPermisOrigineComplet =
+    numeroOriginePermisParts.numero ||
+    buildNumeroOriginePermis(numeroOriginePermisParts, permisOrigineFormat) ||
+    numeroOriginePermis ||
+    '';
 
   // Modal de sélection du permis d'origine depuis la liste de l'usager
   const [openPickerModal, setOpenPickerModal] = useState(false);
   const [pickerSelectedId, setPickerSelectedId] = useState<string>('');
+
+  const handleNumeroLibreChange = (val: string) => {
+    onPermisOrigineFormatChange?.('op');
+    onNumeroOriginePermisPartsChange({
+      annee: '',
+      province: '',
+      categorie: '',
+      numero: val,
+    });
+    onNumeroOrigineChange?.(val);
+  };
 
   const handlePermisPickerConfirm = () => {
     if (!permisListForSelection || !pickerSelectedId) return;
@@ -54,9 +80,10 @@ export const PermisOrigineStep: React.FC<PermisOrigineStepProps> = ({
       (p) => (p.id ?? p.numero_permis ?? '').toString() === pickerSelectedId
     );
     if (!selected) return;
-    const { format, parts } = parseNumeroOriginePermisToParts(selected.numero_permis);
-    onNumeroOriginePermisPartsChange(parts);
-    onPermisOrigineFormatChange(format);
+    const rawNum = String(selected.numero_permis || '').trim();
+    onPermisOrigineFormatChange?.('op');
+    onNumeroOriginePermisPartsChange({ annee: '', province: '', categorie: '', numero: rawNum });
+    onNumeroOrigineChange?.(rawNum);
     if (selected.lieu_obtention) {
       onLieuOrigineChange?.(selected.lieu_obtention);
     }
@@ -66,12 +93,17 @@ export const PermisOrigineStep: React.FC<PermisOrigineStepProps> = ({
 
   // Log des données reçues à l'ouverture de l'étape
   useEffect(() => {
+    if (permisOrigineFormat !== 'op') {
+      onPermisOrigineFormatChange?.('op');
+    }
     console.log('[PermisOrigineStep] Données reçues à l\'ouverture de l\'étape:', {
       numeroOriginePermisParts,
       permisOrigineFormat,
       lieuOrigine,
       numeroOriginePermis,
       numPermisOrigineComplet,
+      isFicheEnregistre,
+      categoriesForCodification,
       loading,
       permisVerified,
       verificationError,
@@ -79,17 +111,19 @@ export const PermisOrigineStep: React.FC<PermisOrigineStepProps> = ({
     });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Récupérer numero_origine_permis renvoyé par NumeroPermisStep : pré-remplir avec le bon format (PERM si chiffres seuls, standard si 20051C00014)
+  // Pré-remplir le texte libre si numero_origine_permis vient de l'API
   useEffect(() => {
     const fromApi = (numeroOriginePermis ?? '').trim();
     if (!fromApi) return;
-    const currentBuilt = buildNumeroOriginePermis(numeroOriginePermisParts, permisOrigineFormat);
-    const fromApiNorm = fromApi.replace(/-/g, '').toUpperCase();
-    const currentNorm = (currentBuilt || '').replace(/-/g, '').toUpperCase();
-    if (fromApiNorm === currentNorm) return;
-    const { format, parts } = parseNumeroOriginePermisToParts(fromApi);
-    onNumeroOriginePermisPartsChange(parts);
-    onPermisOrigineFormatChange(format);
+    const currentNorm = (numeroOriginePermisParts.numero || '').trim();
+    if (fromApi === currentNorm) return;
+    onPermisOrigineFormatChange?.('op');
+    onNumeroOriginePermisPartsChange({
+      annee: '',
+      province: '',
+      categorie: '',
+      numero: fromApi,
+    });
   }, [numeroOriginePermis]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Refs pour éviter les déclenchements multiples
@@ -365,27 +399,16 @@ export const PermisOrigineStep: React.FC<PermisOrigineStepProps> = ({
     }
   }, [candidatNonTrouve, permisVerified]);
 
-  // Réinitialiser les champs quand on change de format pour le numéro d'origine
-  const handleFormatChange = (newFormat: PermisFormatType) => {
-    onPermisOrigineFormatChange(newFormat);
-    if (newFormat === 'op') {
-      onNumeroOriginePermisPartsChange({
-        annee: '',
-        province: '',
-        categorie: '',
-        numero: numeroOriginePermisParts.numero, // Garder le numéro si déjà saisi
-      });
-    }
-  };
-
   return (
     <Grid container spacing={2}>
       <Grid item xs={12}>
         <Typography variant="subtitle2" color="primary" gutterBottom>
-          Numéro de permis d'origine (obligatoire)
+          Permis d&apos;origine (obligatoire)
         </Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Le numéro de permis d'origine est requis pour les permis de catégorie C, D ou E.
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+          {isFicheEnregistre
+            ? 'Renseignez le numéro de permis d’origine (texte libre), son lieu d’obtention et la codification de chaque catégorie détenue par l’usager.'
+            : 'Renseignez le numéro de permis d’origine et son lieu d’obtention.'}
         </Typography>
       </Grid>
 
@@ -398,14 +421,14 @@ export const PermisOrigineStep: React.FC<PermisOrigineStepProps> = ({
             onClick={() => setOpenPickerModal(true)}
             disabled={loading}
           >
-            Sélectionner depuis les permis de l'usager ({permisListForSelection.length})
+            Sélectionner depuis les permis de l&apos;usager ({permisListForSelection.length})
           </Button>
         </Grid>
       )}
 
       {/* Modal de sélection simplifié : numéro permis + nom/prénom */}
       <Dialog open={openPickerModal} onClose={() => { setOpenPickerModal(false); setPickerSelectedId(''); }} maxWidth="sm" fullWidth>
-        <DialogTitle>Sélectionner le permis d'origine</DialogTitle>
+        <DialogTitle>Sélectionner le permis d&apos;origine</DialogTitle>
         <DialogContent dividers>
           <List disablePadding>
             {permisListForSelection?.map((p) => {
@@ -438,162 +461,57 @@ export const PermisOrigineStep: React.FC<PermisOrigineStepProps> = ({
         </DialogActions>
       </Dialog>
 
-      <Grid item xs={12}>
-        <FormControl component="fieldset" sx={{ mb: 2 }}>
-          <FormLabel component="legend">Format du numéro de permis d'origine</FormLabel>
-          <RadioGroup
-            row
-            value={permisOrigineFormat}
-            onChange={(e) => handleFormatChange(e.target.value as PermisFormatType)}
-          >
-            <FormControlLabel 
-              value="standard" 
-              control={<Radio />} 
-              label="Format standard (AAAA-P-C-NNNN)" 
-              disabled={loading}
-            />
-            <FormControlLabel 
-              value="op" 
-              control={<Radio />} 
-              label="Format PERM (PERM-XXXXXX)" 
-              disabled={loading}
-            />
-          </RadioGroup>
-        </FormControl>
+      <Grid item xs={12} sm={6}>
+        <TextField
+          label="Permis d'origine"
+          value={numPermisOrigineComplet}
+          onChange={(e) => handleNumeroLibreChange(e.target.value)}
+          fullWidth
+          required
+          disabled={loading}
+          placeholder="Ex: izjcneincer ou FR-12345"
+          helperText="Saisie libre du numéro de permis d'origine"
+        />
       </Grid>
-      
-      {permisOrigineFormat === 'standard' ? (
-        <Typography variant="caption" color="text.secondary" sx={{ mb: 2, display: 'block', ml: 2 }}>
-          Format: AAAA-P-C-NNNN (ex: 2024-1-A-1234) - Minimum 4 chiffres pour le numéro
-        </Typography>
-      ) : (
-        <Typography variant="caption" color="text.secondary" sx={{ mb: 2, display: 'block', ml: 2 }}>
-          Saisissez le numéro de permis d'origine exact tel qu'il apparaît (ex: PERM-12345678, PERM12345678, ou 12345678)
-        </Typography>
+
+      <Grid item xs={12} sm={6}>
+        <TextField
+          label="Lieu d'obtention"
+          value={lieuOrigine}
+          onChange={(e) => onLieuOrigineChange?.(e.target.value)}
+          fullWidth
+          required
+          disabled={loading}
+          placeholder="Ex: Cameroun"
+          helperText="Lieu d'obtention du permis d'origine"
+        />
+      </Grid>
+
+      {isFicheEnregistre && categoriesForCodification.length > 0 && (
+        <>
+          <Grid item xs={12} sx={{ mt: 1 }}>
+            <Typography variant="subtitle2" color="primary" gutterBottom>
+              Codification des catégories ({categoriesForCodification.join(', ')})
+            </Typography>
+            <Typography variant="caption" color="text.secondary" display="block">
+              Saisissez obligatoirement la codification correspondant à chacune des catégories de l&apos;usager.
+            </Typography>
+          </Grid>
+          {categoriesForCodification.map((cat) => (
+            <Grid item xs={12} sm={6} key={cat}>
+              <TextField
+                label={`Codification ${cat}`}
+                value={codificationsByCategorie?.[cat] ?? ''}
+                onChange={(e) => onCodificationChange?.(cat, e.target.value)}
+                fullWidth
+                required
+                disabled={loading}
+                placeholder={`Code de la catégorie ${cat}`}
+              />
+            </Grid>
+          ))}
+        </>
       )}
-      
-      <Grid container spacing={2}>
-        {permisOrigineFormat === 'standard' ? (
-          <>
-            <Grid item xs={12} sm={3}>
-              <TextField
-                label="Année d'obtention"
-                value={numeroOriginePermisParts.annee}
-                onChange={(e) => onNumeroOriginePermisPartsChange({ ...numeroOriginePermisParts, annee: e.target.value })}
-                fullWidth
-                required
-                disabled={loading}
-                placeholder="2024"
-                helperText="4 chiffres"
-              />
-            </Grid>
-            <Grid item xs={12} sm={2}>
-              <TextField
-                label="Province"
-                value={numeroOriginePermisParts.province}
-                onChange={(e) => onNumeroOriginePermisPartsChange({ ...numeroOriginePermisParts, province: e.target.value })}
-                fullWidth
-                required
-                disabled={loading}
-                placeholder="1"
-                helperText="1 à 9"
-              />
-            </Grid>
-            <Grid item xs={12} sm={2}>
-              <TextField
-                label="Catégorie"
-                value={numeroOriginePermisParts.categorie}
-                onChange={(e) => onNumeroOriginePermisPartsChange({ ...numeroOriginePermisParts, categorie: e.target.value.toUpperCase().slice(0, 1) })}
-                fullWidth
-                required
-                disabled={loading}
-                placeholder="B"
-                helperText={
-                  numeroOriginePermisParts.categorie !== '' && numeroOriginePermisParts.categorie !== 'B'
-                    ? 'Seule la catégorie B est acceptée pour le permis d\'origine'
-                    : 'Catégorie B uniquement'
-                }
-                error={numeroOriginePermisParts.categorie !== '' && numeroOriginePermisParts.categorie !== 'B'}
-              />
-            </Grid>
-            <Grid item xs={12} sm={5}>
-              <TextField
-                label="Numéro"
-                value={numeroOriginePermisParts.numero}
-                onChange={(e) => onNumeroOriginePermisPartsChange({ ...numeroOriginePermisParts, numero: e.target.value })}
-                fullWidth
-                required
-                disabled={loading}
-                placeholder="1234"
-                helperText="Minimum 4 chiffres"
-              />
-            </Grid>
-          </>
-        ) : (
-          <Grid item xs={12} sm={6}>
-            <TextField
-              label="Numéro de permis d'origine complet"
-              value={numeroOriginePermisParts.numero}
-              onChange={(e) => onNumeroOriginePermisPartsChange({ ...numeroOriginePermisParts, numero: e.target.value })}
-              fullWidth
-              required
-              disabled={loading}
-              placeholder="PERM-12345678 ou 12345678"
-              helperText="Saisissez le numéro complet exact (ex: PERM-12345678 ou 12345678)"
-            />
-          </Grid>
-        )}
-        {buildNumeroOriginePermis(numeroOriginePermisParts, permisOrigineFormat) && (
-          <Grid item xs={12}>
-            <Box sx={{ 
-              p: 2,
-              borderRadius: 0,
-              background: '#ffffff',
-              border: '1px solid',
-              borderColor: 'divider',
-              boxShadow: '0 2px 8px rgba(0, 0, 0, 0.1)',
-              position: 'relative',
-              display: 'inline-block',
-              maxWidth: 'fit-content',
-            }}>
-              <Box sx={{ 
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                width: 3,
-                height: '100%',
-                background: permisVerified ? '#4caf50' : '#1976d2',
-              }} />
-              <Typography 
-                variant="body1" 
-                sx={{
-                  color: 'text.primary',
-                  fontWeight: 400,
-                  lineHeight: 1.6,
-                  pl: 1,
-                }}
-              >
-                Numéro de permis d'origine: <strong>{buildNumeroOriginePermis(numeroOriginePermisParts, permisOrigineFormat)}</strong>
-                {permisVerified && ' ✓ Vérifié'}
-              </Typography>
-            </Box>
-          </Grid>
-        )}
-        
-        {/* Champ Lieu d'origine */}
-        <Grid item xs={12} sm={6}>
-          <TextField
-            label="Lieu d'origine"
-            value={lieuOrigine}
-            onChange={(e) => onLieuOrigineChange?.(e.target.value)}
-            fullWidth
-            required
-            disabled={loading}
-            placeholder="Libreville"
-            helperText="Lieu d'obtention du permis d'origine"
-          />
-        </Grid>
-      </Grid>
     </Grid>
   );
 };

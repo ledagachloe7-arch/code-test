@@ -8,6 +8,9 @@ class Paiement extends Model
 {
     use HasUuids;
 
+    public const STATUT_PAYER = 'payer';
+    public const STATUT_NON_PAYER = 'non payer';
+
     protected $table = 'paiements';
 
     public $incrementing = false;  // important pour UUID
@@ -20,7 +23,13 @@ class Paiement extends Model
         'montant',
         'nom',
         'prenom',
+        'statut',
     ];
+
+    public function isPayer(): bool
+    {
+        return strtolower(trim((string) $this->statut)) === self::STATUT_PAYER;
+    }
 
     /**
      * Relation : Un paiment est lié à un dossier

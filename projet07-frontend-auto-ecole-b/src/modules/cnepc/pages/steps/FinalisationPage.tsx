@@ -208,10 +208,38 @@ const FinalisationPage: React.FC<FinalisationPageProps> = ({ onBack }) => {
 
       // Ajouter les informations du permis si ce n'est pas un nouveau permis
       if (!isNouveauPermis) {
+        const resolvedDerniere =
+          String(selectedReferentiel?.code ?? '').trim().toUpperCase() ||
+          String(permisData.derniere_categorie ?? '').trim().toUpperCase();
+
         // Numéro de permis principal (stocké sans tirets depuis NumeroPermisPage / PermisInfoPage)
         const numPermis = permisData.numero_permis || numeroPermis;
         if (numPermis && numPermis.trim() !== '') {
-          dossierPayload.numero_permis = numPermis.trim();
+          dossierPayload.numero_permis = numPermis.replace(/-/g, '').trim().toUpperCase();
+        }
+        if (resolvedDerniere) {
+          dossierPayload.derniere_categorie = resolvedDerniere;
+        }
+        if (Array.isArray(dataCategorie) && dataCategorie.length > 0) {
+          const selectedNums = Array.from(
+            new Set(
+              [
+                ...dataCategorie.map((d) =>
+                  String(
+                    d.numero_permis ??
+                      (!isFicheEnregistre ? d.codification_code : '') ??
+                      ''
+                  )
+                ),
+                numPermis || '',
+              ]
+                .map((v) => v.replace(/-/g, '').trim().toUpperCase())
+                .filter(Boolean)
+            )
+          );
+          if (selectedNums.length > 0) {
+            dossierPayload.selected_permis_numeros = selectedNums;
+          }
         }
         // Numéro d'origine (PermisBOriginePage, permis B d'origine pour formation C) : ne pas écraser avec le numéro principal
         if (permisData.numero_origine_permis && permisData.numero_origine_permis.trim() !== '') {

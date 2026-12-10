@@ -27,6 +27,50 @@ export interface PermisForm {
   lieu_de_dobtention_du_permis: string;
   date_de_dobtention_du_permis: string;
   date_de_delivrance_du_permis: string;
+  derniere_categorie: string;
+}
+
+export interface CreationPermisVerificationRules {
+  dgdi_blocking: boolean;
+  fields_readonly: boolean;
+  requires_x_format: boolean;
+  forbids_x: boolean;
+  requires_numero_origine_permis: boolean;
+  requires_b_for_cde: boolean;
+  allowed_without_b: string[];
+  requires_derniere_categorie: boolean;
+}
+
+export interface CreationCategoryOption {
+  code: string;
+  libelle: string;
+  referenciel_id?: string | null;
+}
+
+export interface CreationPermisVerificationResponse {
+  success: boolean;
+  eligible: boolean;
+  operation_type: string;
+  blocking_reasons: string[];
+  permis: any[];
+  all_person_permis?: any[];
+  identite: {
+    nom?: string | null;
+    prenom?: string | null;
+    sexe?: string | null;
+    date_naissance?: string | null;
+    lieu_naissance?: string | null;
+    nationalite?: string | null;
+    numero_identite?: string | null;
+  } | null;
+  categories_disponibles: CreationCategoryOption[];
+  rules: CreationPermisVerificationRules;
+  cnepc?: {
+    auto_ecole_id?: string | null;
+    nom_auto_ecole?: string | null;
+    formations?: any[];
+    recommended_formation_id?: string | null;
+  };
 }
 
 export interface DemandeFormState {
@@ -86,6 +130,7 @@ export const initialDemandeState: DemandeFormState = {
     lieu_de_dobtention_du_permis: '',
     date_de_dobtention_du_permis: '',
     date_de_delivrance_du_permis: '',
+    derniere_categorie: '',
   },
   auto_ecole_id: '',
   formation_id: '',

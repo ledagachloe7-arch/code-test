@@ -814,20 +814,11 @@ export const useCNEDDTTransfer = (
       });
       console.log('✅ Réponse CNEDDT:', response.data);
       
-      // Marquer comme envoyé (état local + localStorage en secours jusqu'à ce que l'API renvoie le bon statut)
+      // Marquer comme envoyé (le backend met à jour statut = DOSSIER ENVOYER et journal_transitions atomiquement)
       setLocalSentToCNEDDT(true);
       if (dossierId) {
         const storageKey = `cneddt_sent_${dossierId}`;
         localStorage.setItem(storageKey, 'true');
-      }
-      
-      // Mettre le statut du dossier à "DOSSIER ENVOYER" après envoi réussi à la CNEDDT
-      if (dossierId) {
-        try {
-          await circuitSuiviService.updateDossierStatut(dossierId, 'DOSSIER ENVOYER', { asStatutId: false });
-        } catch (err) {
-          console.warn('⚠️ Mise à jour du statut dossier après envoi CNEDDT:', err);
-        }
       }
       
       if (onSendToCNEDDT) {
