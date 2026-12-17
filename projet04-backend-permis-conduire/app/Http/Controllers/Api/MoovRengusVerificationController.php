@@ -51,7 +51,7 @@ class MoovRengusVerificationController extends Controller
         $orderId = $request->validated('order_id');
         $codePaiement = $request->validated('code_paiement');
 
-        $dossier = Dossier::with(['candidat.personne', 'formation'])
+        $dossier = Dossier::with(['candidat.personne', 'referentiel', 'formation.typePermis'])
             ->where('code_paiement', $codePaiement)
             ->first();
 
@@ -137,7 +137,7 @@ class MoovRengusVerificationController extends Controller
             try {
                 DB::transaction(function () use ($dossier, $transactions, $orderId) {
                     $refPaiement = $this->referencePaiementDepuisTransactions($transactions, $orderId);
-                    $montant = $dossier->formation ? (float) $dossier->formation->montant : 0;
+                    $montant = $this->paiementHistoriqueService->resolveMontantForDossier($dossier);
                     $this->paiementHistoriqueService->creerPaiement([
                         'dossier_id' => $dossier->id,
                         'code_paiement' => $dossier->code_paiement,

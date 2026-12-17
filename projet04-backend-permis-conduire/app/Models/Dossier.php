@@ -154,6 +154,21 @@ class Dossier extends Model
         return $this->belongsTo(FormationAutoEcole::class);
     }
 
+    /**
+     * Résout les frais de base du dossier depuis le montant du référentiel de permis choisi
+     * (referenciel_id, ou à défaut type_permis de la formation).
+     */
+    public function resolveBaseMontant(): float
+    {
+        $this->loadMissing(['referentiel', 'formation.typePermis']);
+
+        $montant = $this->referentiel?->montant
+            ?? $this->formation?->typePermis?->montant
+            ?? 0;
+
+        return (float) $montant;
+    }
+
     public function typeDemande(): BelongsTo
     {
         return $this->belongsTo(TypeDemande::class);

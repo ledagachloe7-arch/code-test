@@ -121,7 +121,7 @@ class MoovPaymentController extends Controller
         }
 
         $dossierId = substr($originatorId, 2);
-        $dossier = Dossier::with(['candidat.personne', 'formation'])->find($dossierId);
+        $dossier = Dossier::with(['candidat.personne', 'referentiel', 'formation.typePermis'])->find($dossierId);
         if (!$dossier) {
             Log::warning('[MoovPayment] Dossier non trouvé pour callback', ['dossier_id' => $dossierId]);
             return response()->json(['ack' => true], 200);
@@ -130,7 +130,7 @@ class MoovPaymentController extends Controller
         if ($resultCode === '0') {
             try {
                 DB::transaction(function () use ($dossier, $transactionId) {
-                    $montant = $dossier->formation ? (float) $dossier->formation->montant : 0;
+                    $montant = $this->paiementHistoriqueService->resolveMontantForDossier($dossier);
                     $this->paiementHistoriqueService->creerPaiement([
                         'dossier_id' => $dossier->id,
                         'code_paiement' => $dossier->code_paiement,

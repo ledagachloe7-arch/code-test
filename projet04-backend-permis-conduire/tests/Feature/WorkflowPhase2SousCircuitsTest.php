@@ -276,9 +276,19 @@ class WorkflowPhase2SousCircuitsTest extends TestCase
 
         $this->typeDuplicata = TypeDemande::create(['id' => (string) Str::uuid(), 'name' => 'DUPLICATA']);
 
+        $permisRef = Referentiel::create([
+            'id' => (string) Str::uuid(),
+            'type_ref' => 'type_permis',
+            'code' => 'B',
+            'libelle' => 'Permis B',
+            'montant' => 50000,
+            'statut' => 'ACTIF',
+        ]);
+
         $this->formation = FormationAutoEcole::create([
             'id' => (string) Str::uuid(),
-            'montant' => 50000,
+            'type_permis_id' => $permisRef->id,
+            'montant' => 150000,
         ]);
 
         $this->tarifMaj = Referentiel::create([
@@ -453,10 +463,11 @@ class WorkflowPhase2SousCircuitsTest extends TestCase
             ->assertJsonPath('workflow_state.facture', null)
             ->assertJsonPath('workflow_state.unlocked_field_groups.identity', true);
 
+        // Sous-circuits sélectionnés (MISE_A_JOUR + RENOUVELLEMENT sur C uniquement, sans catégorie 10 ans) -> frais de base = 0
         $facture = app(WorkflowService::class)->calculerFacture($dossier->fresh());
-        $this->assertSame(50000.0, (float) $facture['base_montant']);
+        $this->assertSame(0.0, (float) $facture['base_montant']);
         $this->assertSame(40000.0, (float) $facture['sous_circuits_montant']);
-        $this->assertSame(90000.0, (float) $facture['total_montant']);
+        $this->assertSame(40000.0, (float) $facture['total_montant']);
 
         // Simule l'arrivée à l'étape paiement en statut EN_ATTENTE_PAIEMENT -> facture devient visible dans workflow-state
         $dossierFresh = $dossier->fresh();
@@ -466,9 +477,37 @@ class WorkflowPhase2SousCircuitsTest extends TestCase
         ]);
         $statePay = $this->actingAs($this->enregistreur)->getJson("/api/dossiers/{$dossier->id}/workflow-state");
         $statePay->assertStatus(200)
-            ->assertJsonPath('data.facture.base_montant', 50000)
+            ->assertJsonPath('data.facture.base_montant', 0)
             ->assertJsonPath('data.facture.sous_circuits_montant', 40000)
-            ->assertJsonPath('data.facture.total_montant', 90000);
+            ->assertJsonPath('data.facture.total_montant', 40000);
+
+        // Si le renouvellement concerne aussi une catégorie de 10 ans expirée -> frais de base pris en compte depuis le référentiel choisi
+        $permisCRef = Referentiel::create([
+            'id' => (string) Str::uuid(),
+            'type_ref' => 'type_permis',
+            'code' => 'C',
+            'libelle' => 'Permis C',
+            'montant' => 20000,
+            'statut' => 'ACTIF',
+        ]);
+        $dossierFresh->update([
+            'referenciel_id' => $permisCRef->id,
+            'data_categorie' => [
+                ['classe' => 'C', 'jusqu_au' => '2024-01-01'],
+                ['classe' => 'B', 'jusqu_au' => '2020-01-01'],
+            ],
+        ]);
+        $statePayC = $this->actingAs($this->enregistreur)->getJson("/api/dossiers/{$dossier->id}/workflow-state");
+        $statePayC->assertStatus(200)
+            ->assertJsonPath('data.facture.base_montant', 20000)
+            ->assertJsonPath('data.facture.sous_circuits_montant', 40000)
+            ->assertJsonPath('data.facture.total_montant', 60000);
+
+        // Vérifie que PaiementHistoriqueService::resolveMontantForDossier (utilisé par Moov) aligne le montant total
+        $this->assertSame(
+            60000.0,
+            app(\App\Services\PaiementHistoriqueService::class)->resolveMontantForDossier($dossierFresh->fresh())
+        );
 
         $effectiveCodes = collect($resp->json('workflow_state.effective_etapes'))->pluck('code')->all();
         $this->assertSame(['SEL-SC-01', 'MAJ-IDENTITE', 'REN-PERMIS', 'PAY-01', 'VAL-FIN'], $effectiveCodes);
@@ -506,29 +545,20 @@ class WorkflowPhase2SousCircuitsTest extends TestCase
             ['sous_circuit_ids' => [$this->subMiseAJour->id]]
         )->assertStatus(200);
 
-        // Sans pièce justificative -> 422
+        // Sans commentaire -> 422
         $fail = $this->actingAs($this->enregistreur)->postJson(
             "/api/dossiers/{$dossier->id}/workflow/mise-a-jour",
             ['nom' => 'OBIANG', 'prenom' => 'Paul']
         );
         $fail->assertStatus(422);
 
-        // Avec pièce justificative -> succès, audit avant/après, avance à PAY-01
-        $doc = Document::create([
-            'id' => (string) Str::uuid(),
-            'documentable_id' => $dossier->id,
-            'documentable_type' => Dossier::class,
-            'nom_fichier' => 'acte_naissance.pdf',
-            'chemin_fichier' => 'uploads/acte_naissance.pdf',
-            'valide' => true,
-        ]);
-
+        // Avec commentaire obligatoire (sans pièce justificative requise) -> succès, audit avant/après, avance à PAY-01
         $ok = $this->actingAs($this->enregistreur)->postJson(
             "/api/dossiers/{$dossier->id}/workflow/mise-a-jour",
             [
                 'nom' => 'OBIANG',
                 'lieu_naissance' => 'Port-Gentil',
-                'piece_justificative_document_id' => $doc->id,
+                'commentaire' => 'Correction suite à la vérification de l’acte de naissance',
             ]
         );
 
@@ -552,10 +582,13 @@ class WorkflowPhase2SousCircuitsTest extends TestCase
 
     public function test_renouvellement_verifie_categories_et_calcule_durees_selon_age(): void
     {
-        // Usager de 35 ans (< 60 ans) avec C et B -> C = +5 ans, B = +10 ans
+        // Usager de 35 ans (< 60 ans) avec C, D, B (jusqu_au null = non expiré), A (futur = non expiré) et E (expiré)
         $dossierJeune = $this->createDossier('1991-01-15', [
-            ['classe' => 'C'],
-            ['classe' => 'B'],
+            ['classe' => 'C', 'jusqu_au' => '2023-04-10'],
+            ['classe' => 'D', 'jusqu_au' => '2023-04-10'],
+            ['classe' => 'B', 'jusqu_au' => null],
+            ['classe' => 'A', 'jusqu_au' => '2030-01-01'],
+            ['classe' => 'E', 'jusqu_au' => '2023-04-10'],
         ]);
 
         $this->actingAs($this->enregistreur)->postJson(
@@ -563,29 +596,91 @@ class WorkflowPhase2SousCircuitsTest extends TestCase
             ['sous_circuit_ids' => [$this->subRenouvellement->id]]
         )->assertStatus(200);
 
-        // Catégorie D non détenue -> rejet 422
+        // Catégorie 10 ans non expirée (B sans date ou A future) -> rejet 422
         $this->actingAs($this->archivage)->postJson(
             "/api/dossiers/{$dossierJeune->id}/workflow/renouvellement",
-            ['categories' => ['D'], 'date_renouvellement' => '2026-06-01']
+            ['categories' => ['B'], 'date_renouvellement' => '2026-06-01']
         )->assertStatus(422);
 
+        $this->actingAs($this->archivage)->postJson(
+            "/api/dossiers/{$dossierJeune->id}/workflow/renouvellement",
+            ['categories' => ['A'], 'date_renouvellement' => '2026-06-01']
+        )->assertStatus(422);
+
+        // Sans categories explicite -> sélectionne C, D (+5 ans même expiration) et E expiré (+10 ans) uniquement
         $okJeune = $this->actingAs($this->archivage)->postJson(
             "/api/dossiers/{$dossierJeune->id}/workflow/renouvellement",
-            ['categories' => ['C', 'B'], 'date_renouvellement' => '2026-06-01']
+            ['date_renouvellement' => '2026-06-01']
         );
         $okJeune->assertStatus(200)
+            ->assertJsonCount(3, 'renewals')
             ->assertJsonPath('renewals.0.categorie', 'C')
             ->assertJsonPath('renewals.0.duree_ans', 5)
             ->assertJsonPath('renewals.0.nouvelle_date_expiration', '2031-06-01')
-            ->assertJsonPath('renewals.1.categorie', 'B')
-            ->assertJsonPath('renewals.1.duree_ans', 10)
-            ->assertJsonPath('renewals.1.nouvelle_date_expiration', '2036-06-01')
+            ->assertJsonPath('renewals.1.categorie', 'D')
+            ->assertJsonPath('renewals.1.duree_ans', 5)
+            ->assertJsonPath('renewals.1.nouvelle_date_expiration', '2031-06-01')
+            ->assertJsonPath('renewals.2.categorie', 'E')
+            ->assertJsonPath('renewals.2.duree_ans', 10)
+            ->assertJsonPath('renewals.2.nouvelle_date_expiration', '2036-06-01')
             ->assertJsonPath('workflow_state.etape_courante.id', $this->etapePaiement->id);
 
-        // Usager de 62 ans (>= 60 ans) avec D et B -> D = +1 an, B = +10 ans
+        // B et A non expirés ne doivent pas avoir été renouvelés, E doit avoir jusqu_au mis à jour
+        $dossierJeuneFresh = $dossierJeune->fresh();
+        $bRow = collect($dossierJeuneFresh->data_categorie)->firstWhere('classe', 'B');
+        $aRow = collect($dossierJeuneFresh->data_categorie)->firstWhere('classe', 'A');
+        $eRow = collect($dossierJeuneFresh->data_categorie)->firstWhere('classe', 'E');
+        $this->assertArrayNotHasKey('date_expiration', $bRow);
+        $this->assertArrayNotHasKey('date_expiration', $aRow);
+        $this->assertSame('2036-06-01', $eRow['jusqu_au'] ?? null);
+
+        // Tarifs par catégorie dans référentiels : RENOUVELLEMENT_C, RENOUVELLEMENT_D, RENOUVELLEMENT_E
+        Referentiel::create([
+            'id' => (string) Str::uuid(),
+            'type_ref' => 'tarif_sous_circuit',
+            'code' => 'RENOUVELLEMENT_C',
+            'libelle' => 'Tarif Renouvellement C',
+            'montant' => 15000,
+            'statut' => 'ACTIF',
+        ]);
+        Referentiel::create([
+            'id' => (string) Str::uuid(),
+            'type_ref' => 'tarif_sous_circuit',
+            'code' => 'RENOUVELLEMENT_D',
+            'libelle' => 'Tarif Renouvellement D',
+            'montant' => 20000,
+            'statut' => 'ACTIF',
+        ]);
+        Referentiel::create([
+            'id' => (string) Str::uuid(),
+            'type_ref' => 'tarif_sous_circuit',
+            'code' => 'RENOUVELLEMENT_E',
+            'libelle' => 'Tarif Renouvellement E',
+            'montant' => 12000,
+            'statut' => 'ACTIF',
+        ]);
+        \Illuminate\Support\Facades\Cache::tags(['referentiels'])->flush();
+
+        $factureTroisCats = app(WorkflowService::class)->calculerFacture($dossierJeuneFresh);
+        $this->assertSame(50000.0, (float) $factureTroisCats['base_montant']);
+        $this->assertSame(35000.0, (float) $factureTroisCats['sous_circuits_montant']);
+        $this->assertSame(85000.0, (float) $factureTroisCats['total_montant']);
+
+        // Cas 10 ans expiré seul (sans C/D) + MISE_A_JOUR -> tarif de base (50000) + REN (0) + MAJ (15000) = 65000
+        $dossierBExpireSeul = $this->createDossier('1990-01-15', [['classe' => 'B', 'jusqu_au' => '2020-01-01']]);
+        $this->actingAs($this->enregistreur)->postJson(
+            "/api/dossiers/{$dossierBExpireSeul->id}/workflow/sous-circuits/integrer",
+            ['sous_circuit_ids' => [$this->subMiseAJour->id, $this->subRenouvellement->id]]
+        )->assertStatus(200);
+        $factureBSeul = app(WorkflowService::class)->calculerFacture($dossierBExpireSeul->fresh());
+        $this->assertSame(50000.0, (float) $factureBSeul['base_montant']);
+        $this->assertSame(15000.0, (float) $factureBSeul['sous_circuits_montant']);
+        $this->assertSame(65000.0, (float) $factureBSeul['total_montant']);
+
+        // Usager de 62 ans (>= 60 ans) avec D et B expiré -> D = +1 an, B = +10 ans
         $dossierSenior = $this->createDossier('1964-01-15', [
-            ['classe' => 'D'],
-            ['classe' => 'B'],
+            ['classe' => 'D', 'jusqu_au' => '2025-01-01'],
+            ['classe' => 'B', 'jusqu_au' => '2020-01-01'],
         ]);
 
         $this->actingAs($this->enregistreur)->postJson(
@@ -598,12 +693,24 @@ class WorkflowPhase2SousCircuitsTest extends TestCase
             ['categories' => ['D', 'B'], 'date_renouvellement' => '2026-06-01']
         );
         $okSenior->assertStatus(200)
+            ->assertJsonCount(2, 'renewals')
             ->assertJsonPath('renewals.0.categorie', 'D')
             ->assertJsonPath('renewals.0.duree_ans', 1)
             ->assertJsonPath('renewals.0.nouvelle_date_expiration', '2027-06-01')
             ->assertJsonPath('renewals.1.categorie', 'B')
             ->assertJsonPath('renewals.1.duree_ans', 10)
             ->assertJsonPath('renewals.1.nouvelle_date_expiration', '2036-06-01');
+
+        // Usager avec uniquement B non expiré (sans C/D) -> rejet 422
+        $dossierBNonExpire = $this->createDossier('1990-01-15', [['classe' => 'B', 'jusqu_au' => null]]);
+        $this->actingAs($this->enregistreur)->postJson(
+            "/api/dossiers/{$dossierBNonExpire->id}/workflow/sous-circuits/integrer",
+            ['sous_circuit_ids' => [$this->subRenouvellement->id]]
+        )->assertStatus(200);
+        $this->actingAs($this->archivage)->postJson(
+            "/api/dossiers/{$dossierBNonExpire->id}/workflow/renouvellement",
+            ['date_renouvellement' => '2026-06-01']
+        )->assertStatus(422);
     }
 
     public function test_selection_sous_circuits_comme_etape_intermediaire_insere_les_sous_circuits_apres_elle(): void

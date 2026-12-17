@@ -1665,8 +1665,6 @@ class WorkflowService
      */
     public function calculerFacture(Dossier $dossier, ?array $overrideSousCircuitIds = null): array
     {
-        $dossier->loadMissing(['formation', 'referentiel']);
-        $baseMontant = (float) ($dossier->formation?->montant ?? $dossier->referentiel?->montant ?? 0);
         $tarifsByCode = $this->loadSousCircuitTariffs();
 
         $selectedRows = [];
@@ -1678,16 +1676,7 @@ class WorkflowService
                 if (! $sc) {
                     continue;
                 }
-                $tarif = $this->matchTariffForSousCircuit($sc, $tarifsByCode);
-                $selectedRows[] = [
-                    'id' => $sc->id,
-                    'code' => $sc->code,
-                    'libelle' => $sc->libelle,
-                    'sous_circuit_scope' => $sc->sous_circuit_scope,
-                    'montant' => $tarif['montant'],
-                    'referentiel_id' => $tarif['referentiel_id'],
-                    'referentiel_code' => $tarif['referentiel_code'],
-                ];
+                $selectedRows[] = $this->buildSousCircuitBillLine($sc, [], $tarifsByCode, $dossier);
             }
         } else {
             $stored = data_get($dossier->workflow_context, 'selected_sous_circuits', []);
@@ -1697,23 +1686,15 @@ class WorkflowService
                         continue;
                     }
                     $sc = $sousCircuitsMap->get($row['id']);
-                    $tarif = $sc ? $this->matchTariffForSousCircuit($sc, $tarifsByCode) : [
-                        'montant' => (float) ($row['montant'] ?? 0),
-                        'referentiel_id' => $row['referentiel_id'] ?? null,
-                        'referentiel_code' => $row['referentiel_code'] ?? null,
-                    ];
-                    $selectedRows[] = [
-                        'id' => (string) $row['id'],
-                        'code' => $sc?->code ?? ($row['code'] ?? null),
-                        'libelle' => $sc?->libelle ?? ($row['libelle'] ?? 'Sous-circuit'),
-                        'sous_circuit_scope' => $sc?->sous_circuit_scope ?? ($row['sous_circuit_scope'] ?? null),
-                        'montant' => (float) ($tarif['montant'] ?: ($row['montant'] ?? 0)),
-                        'referentiel_id' => $tarif['referentiel_id'],
-                        'referentiel_code' => $tarif['referentiel_code'],
-                    ];
+                    $selectedRows[] = $this->buildSousCircuitBillLine($sc, $row, $tarifsByCode, $dossier);
                 }
             }
         }
+
+        // Les frais de base ne s'appliquent que sans sous-circuit sélectionné
+        // ou lorsque le sous-circuit RENOUVELLEMENT concerne au moins une catégorie de 10 ans.
+        $includeBaseMontant = $selectedRows === [] || $this->hasRenouvellementTenYearCategory($selectedRows, $dossier);
+        $baseMontant = $includeBaseMontant ? $dossier->resolveBaseMontant() : 0.0;
 
         $sousCircuitsMontant = array_reduce(
             $selectedRows,
@@ -1931,6 +1912,14 @@ class WorkflowService
                 );
             }
 
+            $commentaire = trim((string) ($payload['commentaire'] ?? ''));
+            if ($commentaire === '') {
+                throw new WorkflowValidationException(
+                    'Un motif / commentaire est obligatoire pour toute mise à jour d’identité.',
+                    ['commentaire' => ['Veuillez saisir un motif / commentaire avant de valider la mise à jour.']]
+                );
+            }
+
             $pieceId = $payload['piece_justificative_document_id'] ?? null;
             $pieceDoc = null;
             if ($pieceId) {
@@ -1941,15 +1930,6 @@ class WorkflowService
                         ['piece_justificative_document_id' => ['Document justificatif introuvable sur ce dossier.']]
                     );
                 }
-            } else {
-                $pieceDoc = $locked->documents->sortByDesc('created_at')->first();
-            }
-
-            if (! $pieceDoc) {
-                throw new WorkflowValidationException(
-                    'Une pièce justificative est obligatoire pour toute mise à jour d’identité.',
-                    ['piece_justificative' => ['Veuillez joindre une pièce justificative avant de valider la mise à jour.']]
-                );
             }
 
             $candidat = $locked->candidat;
@@ -2011,8 +1991,9 @@ class WorkflowService
                 'date_heure' => now()->toIso8601String(),
                 'utilisateur_id' => $actor->id,
                 'auteur' => $actor->workflowDisplayName(),
-                'piece_justificative_document_id' => $pieceDoc->id,
-                'piece_nom' => $pieceDoc->nom_fichier ?? $pieceDoc->chemin_fichier ?? $pieceDoc->id,
+                'commentaire' => $commentaire,
+                'piece_justificative_document_id' => $pieceDoc?->id,
+                'piece_nom' => $pieceDoc ? ($pieceDoc->nom_fichier ?? $pieceDoc->chemin_fichier ?? $pieceDoc->id) : null,
                 'changes' => $changes,
             ];
             $context['mise_a_jour_audits'] = $audits;
@@ -2048,9 +2029,9 @@ class WorkflowService
             foreach ($changes as $field => $diff) {
                 $summaryParts[] = "{$field}: « {$diff['avant']} » → « {$diff['apres']} »";
             }
-            $auditComment = 'Mise à jour identité (' . implode('; ', $summaryParts) . ') | Pièce : ' . ($pieceDoc->nom_fichier ?? $pieceDoc->id);
-            if (! empty($payload['commentaire'])) {
-                $auditComment .= ' | Note : ' . trim((string) $payload['commentaire']);
+            $auditComment = 'Mise à jour identité (' . implode('; ', $summaryParts) . ') | Motif : ' . $commentaire;
+            if ($pieceDoc) {
+                $auditComment .= ' | Pièce : ' . ($pieceDoc->nom_fichier ?? $pieceDoc->id);
             }
 
             $journal = JournalTransition::create([
@@ -2140,26 +2121,8 @@ class WorkflowService
             $birthDate = Carbon::parse((string) $candidat->date_naissance)->startOfDay();
             $age = (int) $birthDate->diffInYears($renewalDate);
 
-            // Extraction des catégories effectivement détenues par l'usager
-            $rawDataCat = is_array($locked->data_categorie) ? $locked->data_categorie : [];
-            $heldMap = [];
-            foreach ($rawDataCat as $idx => $row) {
-                if (! is_array($row)) {
-                    continue;
-                }
-                $catCode = strtoupper(trim((string) ($row['classe'] ?? $row['categorie'] ?? $row['code'] ?? '')));
-                if ($catCode !== '') {
-                    $heldMap[$catCode] = $idx;
-                }
-            }
-
-            if ($heldMap === []) {
-                $fallbackCode = strtoupper(trim((string) ($locked->referentiel?->code ?? $locked->formation?->typePermis?->code ?? '')));
-                if ($fallbackCode !== '') {
-                    $rawDataCat[] = ['classe' => $fallbackCode];
-                    $heldMap[$fallbackCode] = 0;
-                }
-            }
+            // Extraction des catégories détenues : C / D + catégories de 10 ans expirées uniquement
+            [$rawDataCat, $heldMap] = $this->extractHeldCategoriesMap($locked);
 
             if ($heldMap === []) {
                 throw new WorkflowValidationException(
@@ -2168,9 +2131,18 @@ class WorkflowService
                 );
             }
 
+            $eligibleMap = $this->extractEligibleRenewalCategoriesMap($rawDataCat, $heldMap, $renewalDate);
+
+            if ($eligibleMap === []) {
+                throw new WorkflowValidationException(
+                    "Aucune catégorie éligible au renouvellement (catégories C / D ou catégories de 10 ans expirées) n'est présente sur ce dossier.",
+                    ['categories' => ['Aucune catégorie C/D ou catégorie de 10 ans expirée à renouveler.']]
+                );
+            }
+
             $requestedCats = is_array($payload['categories'] ?? null) && $payload['categories'] !== []
                 ? array_values(array_unique(array_map(fn ($c) => strtoupper(trim((string) $c)), $payload['categories'])))
-                : array_keys($heldMap);
+                : array_keys($eligibleMap);
 
             $missingCats = array_values(array_filter($requestedCats, fn (string $c) => ! array_key_exists($c, $heldMap)));
             if (! empty($missingCats)) {
@@ -2180,17 +2152,34 @@ class WorkflowService
                 );
             }
 
+            $nonExpiredCats = array_values(array_filter(
+                $requestedCats,
+                fn (string $c) => ! $this->isCdCategory($c) && ! $this->isCategoryRowExpired($rawDataCat[$heldMap[$c]] ?? [], $renewalDate)
+            ));
+            if ($nonExpiredCats !== []) {
+                throw new WorkflowValidationException(
+                    'Les catégories de 10 ans ne peuvent être renouvelées que si elles sont expirées (non expirée(s) : ' . implode(', ', $nonExpiredCats) . ').',
+                    ['categories' => ['Catégorie(s) non expirée(s) : ' . implode(', ', $nonExpiredCats) . '.']]
+                );
+            }
+
+            // C / D : +5 ans (< 60 ans) ou +1 an (>= 60 ans), même expiration ; autres catégories expirées : +10 ans
+            $cdYears = $age < 60 ? 5 : 1;
+            $renewalStr = $renewalDate->format('Y-m-d');
+
             $renewals = [];
             $earliestExpiration = null;
 
             foreach ($requestedCats as $catCode) {
-                $isCategoryCD = str_starts_with($catCode, 'C') || str_starts_with($catCode, 'D');
-                $years = $isCategoryCD ? ($age < 60 ? 5 : 1) : 10;
+                $isCategoryCD = $this->isCdCategory($catCode);
+                $years = $isCategoryCD ? $cdYears : 10;
                 $newExpiration = $renewalDate->copy()->addYears($years);
+                $expirationStr = $newExpiration->format('Y-m-d');
 
                 $rowIndex = $heldMap[$catCode];
-                $rawDataCat[$rowIndex]['date_renouvellement'] = $renewalDate->format('Y-m-d');
-                $rawDataCat[$rowIndex]['date_expiration'] = $newExpiration->format('Y-m-d');
+                $rawDataCat[$rowIndex]['date_renouvellement'] = $renewalStr;
+                $rawDataCat[$rowIndex]['date_expiration'] = $expirationStr;
+                $rawDataCat[$rowIndex]['jusqu_au'] = $expirationStr;
                 $rawDataCat[$rowIndex]['duree_ans'] = $years;
 
                 if ($earliestExpiration === null || $newExpiration->lt($earliestExpiration)) {
@@ -2202,8 +2191,8 @@ class WorkflowService
                     'is_cd' => $isCategoryCD,
                     'age_a_renouvellement' => $age,
                     'duree_ans' => $years,
-                    'date_renouvellement' => $renewalDate->format('Y-m-d'),
-                    'nouvelle_date_expiration' => $newExpiration->format('Y-m-d'),
+                    'date_renouvellement' => $renewalStr,
+                    'nouvelle_date_expiration' => $expirationStr,
                 ];
             }
 
@@ -2388,6 +2377,248 @@ class WorkflowService
         } catch (\Throwable) {
             return $resolver();
         }
+    }
+
+    private function isCdCategory(string $catCode): bool
+    {
+        $upper = strtoupper(trim($catCode));
+
+        return str_starts_with($upper, 'C') || str_starts_with($upper, 'D');
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $selectedRows
+     */
+    private function hasRenouvellementTenYearCategory(array $selectedRows, Dossier $dossier): bool
+    {
+        foreach ($selectedRows as $row) {
+            $scope = strtoupper(trim((string) ($row['sous_circuit_scope'] ?? '')));
+            if ($scope !== 'RENOUVELLEMENT') {
+                continue;
+            }
+            $cats = ! empty($row['categories_tarifs']) && is_array($row['categories_tarifs'])
+                ? array_column($row['categories_tarifs'], 'categorie')
+                : $this->resolveRenouvellementCategoriesForBilling($dossier);
+
+            foreach ($cats as $catCode) {
+                if (! $this->isCdCategory((string) $catCode)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     */
+    private function isCategoryRowExpired(array $row, ?Carbon $referenceDate = null): bool
+    {
+        $rawExp = $row['jusqu_au'] ?? $row['date_expiration'] ?? $row['date_validite'] ?? null;
+        if (empty($rawExp)) {
+            return false;
+        }
+
+        try {
+            $ref = ($referenceDate ?? Carbon::today())->copy()->startOfDay();
+
+            return Carbon::parse((string) $rawExp)->startOfDay()->lt($ref);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * @return array{0: array<int, mixed>, 1: array<string, int>}
+     */
+    private function extractHeldCategoriesMap(Dossier $dossier): array
+    {
+        $rawDataCat = is_array($dossier->data_categorie) ? $dossier->data_categorie : [];
+        $heldMap = [];
+        foreach ($rawDataCat as $idx => $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            $catCode = strtoupper(trim((string) ($row['classe'] ?? $row['categorie'] ?? $row['code'] ?? '')));
+            if ($catCode !== '' && ! array_key_exists($catCode, $heldMap)) {
+                $heldMap[$catCode] = $idx;
+            }
+        }
+
+        if ($heldMap === []) {
+            $dossier->loadMissing(['referentiel', 'formation.typePermis']);
+            $fallbackCode = strtoupper(trim((string) ($dossier->referentiel?->code ?? $dossier->formation?->typePermis?->code ?? '')));
+            if ($fallbackCode !== '') {
+                $fallbackExp = $dossier->date_expiration ?? $dossier->expiration_date;
+                $rawDataCat[] = [
+                    'classe' => $fallbackCode,
+                    'jusqu_au' => $fallbackExp ? Carbon::parse((string) $fallbackExp)->format('Y-m-d') : null,
+                ];
+                $heldMap[$fallbackCode] = count($rawDataCat) - 1;
+            }
+        }
+
+        return [$rawDataCat, $heldMap];
+    }
+
+    /**
+     * Retourne les catégories éligibles au renouvellement : C / D + catégories de 10 ans expirées uniquement.
+     *
+     * @param  array<int, mixed>  $rawDataCat
+     * @param  array<string, int>  $heldMap
+     * @return array<string, int>
+     */
+    private function extractEligibleRenewalCategoriesMap(
+        array $rawDataCat,
+        array $heldMap,
+        ?Carbon $referenceDate = null
+    ): array {
+        return array_filter(
+            $heldMap,
+            fn (int $idx, string $catCode) => $this->isCdCategory($catCode)
+                || $this->isCategoryRowExpired(is_array($rawDataCat[$idx] ?? null) ? $rawDataCat[$idx] : [], $referenceDate),
+            ARRAY_FILTER_USE_BOTH
+        );
+    }
+
+    /**
+     * Résout les catégories à facturer pour le sous-circuit RENOUVELLEMENT :
+     * catégories déjà renouvelées en priorité, sinon catégories éligibles (C/D + 10 ans expirées).
+     *
+     * @return list<string>
+     */
+    private function resolveRenouvellementCategoriesForBilling(Dossier $dossier): array
+    {
+        $audits = data_get($dossier->workflow_context, 'renouvellement_audits', []);
+        if (is_array($audits) && $audits !== []) {
+            $lastAudit = end($audits);
+            $auditedCats = is_array($lastAudit['categories'] ?? null) ? $lastAudit['categories'] : [];
+            $codes = [];
+            foreach ($auditedCats as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $code = strtoupper(trim((string) ($row['categorie'] ?? '')));
+                if ($code !== '' && ! in_array($code, $codes, true)) {
+                    $codes[] = $code;
+                }
+            }
+            if ($codes !== []) {
+                return $codes;
+            }
+        }
+
+        [$rawDataCat, $heldMap] = $this->extractHeldCategoriesMap($dossier);
+
+        return array_keys($this->extractEligibleRenewalCategoriesMap($rawDataCat, $heldMap));
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     * @param  array<string, array<string, mixed>>  $tarifsByCode
+     * @return array<string, mixed>
+     */
+    private function buildSousCircuitBillLine(?Circuit $sc, array $row, array $tarifsByCode, Dossier $dossier): array
+    {
+        $id = $sc ? $sc->id : (string) ($row['id'] ?? '');
+        $code = $sc?->code ?? ($row['code'] ?? null);
+        $baseLibelle = $sc?->libelle ?? ($row['libelle'] ?? 'Sous-circuit');
+        $scope = strtoupper(trim((string) ($sc?->sous_circuit_scope ?? ($row['sous_circuit_scope'] ?? ''))));
+
+        if ($sc && $scope === 'RENOUVELLEMENT') {
+            $cats = $this->resolveRenouvellementCategoriesForBilling($dossier);
+            if ($cats !== []) {
+                $sum = 0.0;
+                $refIds = [];
+                $refCodes = [];
+                $details = [];
+
+                foreach ($cats as $catCode) {
+                    // Seules les catégories C et D s'ajoutent en tarif sous-circuit ;
+                    // les catégories de 10 ans expirées sont couvertes par les frais de base.
+                    if ($this->isCdCategory($catCode)) {
+                        $tarifCat = $this->matchTariffForSousCircuitCategory($sc, $catCode, $tarifsByCode);
+                        $montantCat = (float) ($tarifCat['montant'] ?? 0);
+                        $sum += $montantCat;
+                        if (! empty($tarifCat['referentiel_id'])) {
+                            $refIds[] = $tarifCat['referentiel_id'];
+                        }
+                        if (! empty($tarifCat['referentiel_code'])) {
+                            $refCodes[] = $tarifCat['referentiel_code'];
+                        }
+                        $details[] = [
+                            'categorie' => $catCode,
+                            'montant' => $montantCat,
+                            'referentiel_id' => $tarifCat['referentiel_id'] ?? null,
+                            'referentiel_code' => $tarifCat['referentiel_code'] ?? null,
+                        ];
+                    } else {
+                        $details[] = [
+                            'categorie' => $catCode,
+                            'montant' => 0.0,
+                            'referentiel_id' => null,
+                            'referentiel_code' => null,
+                        ];
+                    }
+                }
+
+                return [
+                    'id' => $id,
+                    'code' => $code,
+                    'libelle' => $baseLibelle . ' (' . implode(', ', $cats) . ')',
+                    'sous_circuit_scope' => $sc->sous_circuit_scope,
+                    'montant' => $sum,
+                    'referentiel_id' => $refIds[0] ?? null,
+                    'referentiel_code' => $refCodes !== [] ? implode(', ', array_unique($refCodes)) : null,
+                    'categories_tarifs' => $details,
+                ];
+            }
+        }
+
+        $tarif = $sc ? $this->matchTariffForSousCircuit($sc, $tarifsByCode) : [
+            'montant' => (float) ($row['montant'] ?? 0),
+            'referentiel_id' => $row['referentiel_id'] ?? null,
+            'referentiel_code' => $row['referentiel_code'] ?? null,
+        ];
+
+        return [
+            'id' => $id,
+            'code' => $code,
+            'libelle' => $baseLibelle,
+            'sous_circuit_scope' => $sc?->sous_circuit_scope ?? ($row['sous_circuit_scope'] ?? null),
+            'montant' => $sc ? (float) ($tarif['montant'] ?: ($row['montant'] ?? 0)) : (float) ($row['montant'] ?? 0),
+            'referentiel_id' => $tarif['referentiel_id'],
+            'referentiel_code' => $tarif['referentiel_code'],
+        ];
+    }
+
+    /**
+     * @param  array<string, array<string, mixed>>  $tarifsByCode
+     * @return array{montant: float, referentiel_id: ?string, referentiel_code: ?string}
+     */
+    private function matchTariffForSousCircuitCategory(Circuit $sc, string $catCode, array $tarifsByCode): array
+    {
+        $catUpper = strtoupper(trim($catCode));
+        $scCode = strtoupper(trim((string) ($sc->code ?? '')));
+        $scope = strtoupper(trim((string) ($sc->sous_circuit_scope ?? '')));
+
+        $candidates = array_filter([
+            $scCode !== '' ? "{$scCode}_{$catUpper}" : '',
+            $scope !== '' ? "{$scope}_{$catUpper}" : '',
+        ]);
+
+        foreach ($candidates as $key) {
+            if (isset($tarifsByCode[$key])) {
+                return [
+                    'montant' => (float) ($tarifsByCode[$key]['montant'] ?? 0),
+                    'referentiel_id' => $tarifsByCode[$key]['referentiel_id'] ?? null,
+                    'referentiel_code' => $tarifCode = $tarifsByCode[$key]['referentiel_code'] ?? null,
+                ];
+            }
+        }
+
+        return $this->matchTariffForSousCircuit($sc, $tarifsByCode);
     }
 
     /**

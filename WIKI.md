@@ -2,7 +2,7 @@
 
 > **Projet :** Système de Gestion du Permis de Conduire (DGTT)  
 > **Branche de travail :** `yaf-test-branch`  
-> **Dernière mise à jour :** 9 Décembre 2026  
+> **Dernière mise à jour :** 17 Décembre 2026  
 > **Auteur / Suivi :** Équipe Projet & Antigravity  
 
 Ce document constitue le **Wiki officiel et le journal de bord** de la branche `yaf-test-branch`. Il centralise l'architecture, la configuration des environnements, l'état des bases de données Supabase, les comptes d'accès, ainsi que le registre exhaustif de toutes les améliorations et corrections apportées.
@@ -350,6 +350,146 @@ L'interface de connexion utilise la route API **`POST /api/auth/login-direct`**.
     | :--- | :--- | :--- | :--- |
     | `WorkflowService::getWorkflowState()` | `12 338,6 ms` (**14 SQL**) | **`1 038,8 ms`** (**2 SQL**) | **-91,6 % (~12× plus rapide)** |
     | `CircuitController::show()` | `2 025,8 ms` (**3 SQL**) | **`4,1 ms`** (**0 SQL**) | **-99,8 % (~500× plus rapide)** |
+
+---
+
+### [2026-12-13] - Vue `MISE_A_JOUR` : Retrait Pièce Justificative & Commentaire Obligatoire
+
+* **Composants/Projets concernés :** `projet07-frontend-auto-ecole-b` & `projet04-backend-permis-conduire`
+  * **Fichiers modifiés :**
+    * Frontend : [`MiseAJourIdentityStepView.tsx`](projet07-frontend-auto-ecole-b/src/modules/reception/traitement-dossier/components/views/MiseAJourIdentityStepView.tsx)
+    * Backend : [`DossierWorkflowController.php`](projet04-backend-permis-conduire/app/Http/Controllers/Api/DossierWorkflowController.php), [`WorkflowService.php`](projet04-backend-permis-conduire/app/Services/WorkflowService.php), [`WorkflowPhase2SousCircuitsTest.php`](projet04-backend-permis-conduire/tests/Feature/WorkflowPhase2SousCircuitsTest.php)
+  * **Description du besoin :**
+    * Les pièces justificatives étant déjà collectées et validées lors de l'étape *Complétion de dossier*, la vue dédiée `MISE_A_JOUR` n'a plus à demander de pièce justificative et doit imposer un motif/commentaire de traçabilité obligatoire.
+  * **Solution mise en œuvre :**
+    * **Frontend (`MiseAJourIdentityStepView.tsx`) :** Retrait du sélecteur de document et du bouton d'upload de pièce justificative ; passage du champ `commentaire` en obligatoire (`required`, bouton de soumission désactivé si vide) et affichage du motif dans l'historique d'audit.
+    * **Backend (`DossierWorkflowController::miseAJour()`, `WorkflowService::executerMiseAJour()`) :** Validation serveur obligatoire de `commentaire` (`required|string|min:1|max:1000`, erreur `422` si absent) et suppression de l'exigence de pièce justificative (`piece_justificative_document_id` conservé uniquement en optionnel pour rétrocompatibilité), avec enregistrement du motif dans `workflow_context.mise_a_jour_audits` et `journal_transitions`.
+  * **Vérifications :** `WorkflowPhase2SousCircuitsTest` + `WorkflowEngineTest` (**12 passed, 128 assertions**) et build Vite (`pnpm run build`) réussis.
+
+---
+
+### [2026-12-13] - Correction de la modification du `montant` des Référentiels depuis l'UI
+
+* **Composants/Projets concernés :** `projet04-backend-permis-conduire` & `projet07-frontend-auto-ecole-b`
+  * **Fichiers créés / modifiés :**
+    * Backend : [`NormalizesReferentielInput.php`](projet04-backend-permis-conduire/app/Http/Requests/Referentiel/Concerns/NormalizesReferentielInput.php), [`UpdateReferentielRequest.php`](projet04-backend-permis-conduire/app/Http/Requests/Referentiel/UpdateReferentielRequest.php), [`StoreReferentielRequest.php`](projet04-backend-permis-conduire/app/Http/Requests/Referentiel/StoreReferentielRequest.php), [`ReferentielUpdateTest.php`](projet04-backend-permis-conduire/tests/Feature/ReferentielUpdateTest.php)
+    * Frontend : [`referentielForm.ts`](projet07-frontend-auto-ecole-b/src/modules/cnepc/utils/referentielForm.ts), [`auto-ecole.ts`](projet07-frontend-auto-ecole-b/src/modules/cnepc/types/auto-ecole.ts), [`referentiel.service.ts`](projet07-frontend-auto-ecole-b/src/modules/cnepc/services/referentiel.service.ts), [`PieceJustificativePage.tsx`](projet07-frontend-auto-ecole-b/src/modules/pieces-justificatives/pages/PieceJustificativePage.tsx), [`AutoEcoleSettings.tsx`](projet07-frontend-auto-ecole-b/src/modules/cnepc/components/AutoEcoleSettings.tsx)
+  * **Description du besoin :**
+    * La modification du champ `montant` d'un référentiel (ex. `tarif_sous_circuit`) depuis l'UI échouait avec l'erreur générique `422` (`"Les données fournies ne sont pas valides."`) dès que la saisie contenait des espaces séparateurs ou une virgule décimale, sans afficher le détail par champ (`errors`), sans pouvoir effacer un montant existant à `null`, et avec un sélecteur de type incomplet dans la modale.
+  * **Solution mise en œuvre :**
+    * **Backend (`NormalizesReferentielInput`, `UpdateReferentielRequest`, `StoreReferentielRequest`) :** Normalisation automatique avant validation (`prepareForValidation()`) des montants (suppression des espaces et NBSP, remplacement `,` -> `.`, chaîne vide -> `null`, préfixage `0.` si `.50`), nettoyage des chaînes vides sur `description`/`parent_id`/`type_demande`/`type_permis`, unicité de `code` ignorée sur l'enregistrement courant lors d'un `PUT`, et messages d'erreur explicites en français.
+    * **Frontend (`referentielForm.ts`, `PieceJustificativePage.tsx`, `AutoEcoleSettings.tsx`, `referentiel.service.ts`) :** Normalisation et validation client du `montant`, envoi explicite de `montant: null` / `parent_id: null` pour autoriser l'effacement lors d'une mise à jour, ajout de la colonne `Montant` dans les tableaux, intégration des types manquants (`tarif_sous_circuit`, `province`, `centre`, `role`, et valeurs personnalisées existantes), et affichage inline dans la modale des erreurs détaillées Laravel (`errors`).
+  * **Vérifications :** `ReferentielUpdateTest` (**4 passed, 41 assertions**) et build Vite (`pnpm run build`, 35.32s) réussis.
+
+---
+
+### [2026-12-13] - Ajustement des frais de base au montant du référentiel de permis choisi
+
+* **Composant/Projet concerné :** `projet04-backend-permis-conduire`
+  * **Fichiers modifiés :**
+    * [`Dossier.php`](projet04-backend-permis-conduire/app/Models/Dossier.php)
+    * [`WorkflowService.php`](projet04-backend-permis-conduire/app/Services/WorkflowService.php)
+    * [`PaiementHistoriqueService.php`](projet04-backend-permis-conduire/app/Services/PaiementHistoriqueService.php)
+    * [`WorkflowPhase2SousCircuitsTest.php`](projet04-backend-permis-conduire/tests/Feature/WorkflowPhase2SousCircuitsTest.php)
+  * **Description du besoin :**
+    * `WorkflowService::calculerFacture()` et `PaiementHistoriqueService` résolvaient `$baseMontant` via `$dossier->formation?->montant ?? $dossier->referentiel?->montant ?? 0`, utilisant ainsi le montant de la formation auto-école avant celui du référentiel de permis choisi.
+  * **Solution mise en œuvre :**
+    * Ajout de `Dossier::resolveBaseMontant()` résolvant prioritairement `$this->referentiel?->montant`, puis à défaut `$this->formation?->typePermis?->montant`, sinon `0.0` (sans jamais utiliser `formation->montant`).
+    * Raccordement de `WorkflowService::calculerFacture()`, `PaiementHistoriqueService::initialiserPaiementEnAttente()` et `PaiementHistoriqueService::enregistrerBypassPaiement()` sur `Dossier::resolveBaseMontant()`.
+    * Adaptation et ajout de vérification de priorité sur `referenciel_id` dans `WorkflowPhase2SousCircuitsTest`.
+  * **Vérifications :** `WorkflowPhase2SousCircuitsTest`, `WorkflowEngineTest`, `ReferentielUpdateTest` (**16 passed, 173 assertions**).
+
+---
+
+### [2026-12-17] - Renouvellement limité aux catégories C / D, expiration commune et tarif par catégorie
+
+* **Composants/Projets concernés :** `projet04-backend-permis-conduire` & `projet07-frontend-auto-ecole-b`
+  * **Fichiers modifiés :**
+    * Backend : [`WorkflowService.php`](projet04-backend-permis-conduire/app/Services/WorkflowService.php), [`WorkflowPhase2SousCircuitsTest.php`](projet04-backend-permis-conduire/tests/Feature/WorkflowPhase2SousCircuitsTest.php)
+    * Frontend : [`RenouvellementPermisStepView.tsx`](projet07-frontend-auto-ecole-b/src/modules/reception/traitement-dossier/components/views/RenouvellementPermisStepView.tsx)
+  * **Description du besoin :**
+    * Le renouvellement doit concerner uniquement les catégories `C` et `D` (que l'usager en détienne une seule ou les deux), avec une même date d'expiration (`+5 ans` si `< 60 ans`, `+1 an` si `>= 60 ans`) et une facturation définie par catégorie dans les référentiels (`type_ref = tarif_sous_circuit`).
+  * **Solution mise en œuvre :**
+    * **Backend (`WorkflowService::executerRenouvellement()`) :** Filtrage strict sur les catégories `C` et `D` (`isRenouvellementCategory()`), rejet `422` si aucune catégorie `C`/`D` n'est détenue ou si une autre catégorie est demandée, application uniforme de `+5 ans` (`< 60 ans`) ou `+1 an` (`>= 60 ans`) avec une date d'expiration commune pour `C` et `D` sans modifier les autres catégories (`A`, `B`, etc.).
+    * **Facturation (`WorkflowService::calculerFacture()`, `buildSousCircuitBillLine()`, `matchTariffForSousCircuitCategory()`) :** Résolution des tarifs `tarif_sous_circuit` par catégorie renouvelée/détenue (`SC_REN_C` / `RENOUVELLEMENT_C` et `SC_REN_D` / `RENOUVELLEMENT_D`, avec repli sur `SC_REN` / `RENOUVELLEMENT`) et cumul sur la ligne du sous-circuit `RENOUVELLEMENT`.
+    * **Frontend (`RenouvellementPermisStepView.tsx`) :** Filtrage des catégories affichées aux seules `C` et `D`, aperçu commun `+5 ans` / `+1 an` avec date d'expiration partagée, suppression de la règle `+10 ans`.
+  * **Vérifications :** `WorkflowPhase2SousCircuitsTest`, `WorkflowEngineTest`, `ReferentielUpdateTest` (**16 passed, 180 assertions**) et build Vite (`pnpm run build`, 42.32s) réussis.
+
+---
+
+### [2026-12-17] - Intégration des catégories de 10 ans expirées dans le sous-circuit `RENOUVELLEMENT`
+
+* **Composants/Projets concernés :** `projet04-backend-permis-conduire` & `projet07-frontend-auto-ecole-b`
+  * **Fichiers modifiés :**
+    * Backend : [`WorkflowService.php`](projet04-backend-permis-conduire/app/Services/WorkflowService.php), [`WorkflowPhase2SousCircuitsTest.php`](projet04-backend-permis-conduire/tests/Feature/WorkflowPhase2SousCircuitsTest.php)
+    * Frontend : [`RenouvellementPermisStepView.tsx`](projet07-frontend-auto-ecole-b/src/modules/reception/traitement-dossier/components/views/RenouvellementPermisStepView.tsx)
+  * **Description du besoin :**
+    * Intégrer les catégories de 10 ans (`A`, `A1`, `B`, `E`, `F`, etc.) dans le même sous-circuit `RENOUVELLEMENT`, uniquement lorsqu'elles sont expirées, tout en conservant les règles `C` / `D` (`+5 ans` / `+1 an`, date d'expiration commune) et la tarification par catégorie.
+  * **Solution mise en œuvre :**
+    * **Backend (`WorkflowService`) :** Ajout de `isCategoryRowExpired()` (vérifiant `jusqu_au` / `date_expiration` / `date_validite` strictement antérieur à la date de référence ; `null` = permanent/non expiré) et `extractEligibleRenewalCategoriesMap()` ; dans `executerRenouvellement()`, prise en charge des catégories `C`/`D` (`+5 ans` `< 60 ans`, `+1 an` `>= 60 ans`, expiration partagée) et des catégories 10 ans expirées (`+10 ans`), rejet `422` si une catégorie 10 ans non expirée est soumise, et mise à jour de `jusqu_au` dans `data_categorie` (utilisé lors du transfert CNEDDT). `resolveRenouvellementCategoriesForBilling()` inclut toutes les catégories renouvelées/éligibles pour sommer leurs tarifs `tarif_sous_circuit`.
+    * **Frontend (`RenouvellementPermisStepView.tsx`) :** Affichage des catégories `C`/`D` + catégories 10 ans expirées (`isCategoryRowExpired`), aperçu `+5 ans`/`+1 an` (C/D) et `+10 ans` (expirées), et mention informative des catégories non expirées exclues.
+  * **Vérifications :** `WorkflowPhase2SousCircuitsTest`, `WorkflowEngineTest`, `ReferentielUpdateTest` (**16 passed, 187 assertions**) et build Vite (`pnpm run build`, 47.97s) réussis.
+
+---
+
+### [2026-12-17] - Alignement Finance / Moov et règle conditionnelle des frais de base
+
+* **Composant/Projet concerné :** `projet04-backend-permis-conduire`
+  * **Fichiers modifiés :**
+    * [`WorkflowService.php`](projet04-backend-permis-conduire/app/Services/WorkflowService.php)
+    * [`PaiementHistoriqueService.php`](projet04-backend-permis-conduire/app/Services/PaiementHistoriqueService.php)
+    * [`MoovPaymentController.php`](projet04-backend-permis-conduire/app/Http/Controllers/Api/MoovPaymentController.php)
+    * [`MoovRengusVerificationController.php`](projet04-backend-permis-conduire/app/Http/Controllers/Api/MoovRengusVerificationController.php)
+    * [`WorkflowPhase2SousCircuitsTest.php`](projet04-backend-permis-conduire/tests/Feature/WorkflowPhase2SousCircuitsTest.php)
+  * **Description du besoin :**
+    * Les frais de base du dossier ne doivent s'appliquer que s'il n'y a aucun sous-circuit sélectionné ou si le sous-circuit `RENOUVELLEMENT` concerne au moins une catégorie de 10 ans (sinon, seuls les tarifs des sous-circuits comptent). De plus, la confirmation Moov (`callbackResult` et `checkOrder`) et `Dossier::saved()` devaient utiliser ce même calcul plutôt que `formation->montant`.
+  * **Solution mise en œuvre :**
+    * **`WorkflowService::calculerFacture()` & `hasRenouvellementTenYearCategory()` :** Application de `resolveBaseMontant()` uniquement lorsque `$selectedRows === []` ou qu'un sous-circuit `RENOUVELLEMENT` implique au moins une catégorie non-`C/D` (10 ans expirée) ; `base_montant = 0.0` dans tous les autres cas.
+    * **`PaiementHistoriqueService::resolveMontantForDossier()` :** Centralisation du calcul via `WorkflowService::calculerFacture($dossier)['total_montant']` (avec repli sur `resolveBaseMontant()`), utilisée par `initialiserPaiementEnAttente()`, `enregistrerBypassPaiement()`, `MoovPaymentController::callbackResult()` et `MoovRengusVerificationController::checkOrder()`.
+  * **Vérifications :** `WorkflowPhase2SousCircuitsTest`, `WorkflowEngineTest`, `ReferentielUpdateTest` (**16 passed, 188 assertions**).
+
+---
+
+### [2026-12-17] - Affichage en pilules cliquables pour la sélection des sous-circuits
+
+* **Composant/Projet concerné :** `projet07-frontend-auto-ecole-b`
+  * **Fichier modifié :**
+    * [`SubCircuitSelectionStepView.tsx`](projet07-frontend-auto-ecole-b/src/modules/reception/traitement-dossier/components/views/SubCircuitSelectionStepView.tsx)
+  * **Description du besoin :**
+    * Remplacer les cartes avec cases à cocher de l'étape de sélection des sous-circuits par des pilules arrondies alignées horizontalement avec retour visuel au survol (à l'image des pilules de catégories).
+  * **Solution mise en œuvre :**
+    * Remplacement de `Paper` + `Checkbox` par une rangée flexible de `<Chip>` arrondis (`variant="filled" color="primary"` lorsqu'ils sont sélectionnés, `variant="outlined"` sinon), avec effet visuel au survol (`&:hover`) et `<Tooltip>` affichant le scope et le nombre d'étapes, tout en conservant inchangée la logique de sélection et de soumission (`toggleId`, `handleSubmit`).
+    * Retrait du champ `Commentaire (optionnel)` (`TextField` + état `commentaire`) de cette vue de sélection des sous-circuits.
+  * **Vérifications :** build Vite (`pnpm run build`, 30.85s) réussi.
+
+---
+
+### [2026-12-17] - Décompte exclusif `C` / `D` sur le sous-circuit `RENOUVELLEMENT` lorsque le tarif de base s'applique
+
+* **Composant/Projet concerné :** `projet04-backend-permis-conduire`
+  * **Fichiers modifiés :**
+    * [`WorkflowService.php`](projet04-backend-permis-conduire/app/Services/WorkflowService.php)
+    * [`WorkflowPhase2SousCircuitsTest.php`](projet04-backend-permis-conduire/tests/Feature/WorkflowPhase2SousCircuitsTest.php)
+  * **Description du besoin :**
+    * Lorsque les frais de base du dossier sont pris en compte (ex. renouvellement impliquant une catégorie de 10 ans expirée), le sous-circuit `RENOUVELLEMENT` ne doit décompter que les tarifs `C` et/ou `D`, sans facturer de supplément sous-circuit pour les catégories de 10 ans déjà couvertes par le tarif de base (`tarif de base + renouvellement C/D + autres sous-circuits`).
+  * **Solution mise en œuvre :**
+    * **`WorkflowService::buildSousCircuitBillLine()` :** Seules les catégories `C` et `D` (`isCdCategory()`) déclenchent un tarif sous-circuit `RENOUVELLEMENT` (`RENOUVELLEMENT_C` / `RENOUVELLEMENT_D`, repli `RENOUVELLEMENT`) ; les catégories à 10 ans expirées restent enregistrées à `0.0` dans `categories_tarifs` afin que `hasRenouvellementTenYearCategory()` continue d'activer `base_montant`.
+  * **Vérifications :** `WorkflowPhase2SousCircuitsTest`, `WorkflowEngineTest`, `ReferentielUpdateTest` (**16 passed, 192 assertions**).
+
+---
+
+### [2026-12-17] - Déplacement du détail de facture dans l'espace « Informations de l'étape »
+
+* **Composant/Projet concerné :** `projet07-frontend-auto-ecole-b`
+  * **Fichiers modifiés :**
+    * [`TraitementEtapeContenu.tsx`](projet07-frontend-auto-ecole-b/src/modules/reception/traitement-dossier/components/TraitementEtapeContenu.tsx)
+    * [`StepViewRegistry.tsx`](projet07-frontend-auto-ecole-b/src/modules/reception/traitement-dossier/components/views/StepViewRegistry.tsx)
+  * **Description du besoin :**
+    * Intégrer le bloc *Détail de la facture à régler* directement à l'intérieur de la zone « Informations de l'étape » plutôt qu'au-dessus du contenu de l'étape.
+  * **Solution mise en œuvre :**
+    * Ajout de la prop optionnelle `extraStepInfo?: React.ReactNode` sur `EtapeAccordionProps` et rendu de `{extraStepInfo}` dans la section « Informations de l'étape » de `CircuitEtapeStepContent` (`TraitementEtapeContenu.tsx`).
+    * Passage du bloc facture (`invoiceSummaryNode`) via `extraStepInfo` dans `StepViewRegistry.tsx` lorsque `viewKey === 'PAIEMENT' && isEnAttentePaiement && Boolean(facture)`.
+  * **Vérifications :** build Vite (`pnpm run build`, 53.27s) réussi.
 
 ---
 

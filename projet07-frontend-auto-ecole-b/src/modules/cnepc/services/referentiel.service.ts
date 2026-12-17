@@ -180,9 +180,9 @@ export class ReferentielService {
     libelle: string;
     code: string;
     type_ref: string;
-    description?: string;
+    description?: string | null;
     statut: boolean;
-    montant?: string;
+    montant?: string | number | null;
     parent_id?: string | null;
   }): Promise<{
     success: boolean;
@@ -227,9 +227,9 @@ export class ReferentielService {
       libelle: string;
       code: string;
       type_ref: string;
-      description: string;
+      description: string | null;
       statut: boolean;
-      montant: string;
+      montant: string | number | null;
       parent_id: string | null;
     }>
   ): Promise<{

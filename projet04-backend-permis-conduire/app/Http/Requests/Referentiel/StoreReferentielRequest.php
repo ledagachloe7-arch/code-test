@@ -2,12 +2,13 @@
 
 namespace App\Http\Requests\Referentiel;
 
+use App\Http\Requests\Referentiel\Concerns\NormalizesReferentielInput;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Contracts\Validation\Validator;
-use Illuminate\Http\Exceptions\HttpResponseException;
 
 class StoreReferentielRequest extends FormRequest
 {
+    use NormalizesReferentielInput;
+
     public function authorize(): bool
     {
         return true;
@@ -30,7 +31,8 @@ class StoreReferentielRequest extends FormRequest
             'montant' => [
                 'nullable',
                 'numeric',
-                'regex:/^\d+(\.\d{1,2})?$/'
+                'min:0',
+                'regex:/^\d+(\.\d{1,2})?$/',
             ],
             // UUID d'un référentiel type de demande associé. Optionnel, doit exister dans referentiels.
             'type_demande' => ['nullable'],
@@ -39,27 +41,6 @@ class StoreReferentielRequest extends FormRequest
             // UUID du référentiel parent pour la hiérarchie. Optionnel ; doit exister dans referentiels.
             'parent_id' => ['nullable', 'uuid', 'exists:referentiels,id'],
         ];
-    }
-
-    public function messages(): array
-    {
-        return [
-            'libelle.required' => 'Le libellé est obligatoire.',
-            'code.required' => 'Le code est obligatoire.',
-            'code.unique' => 'Ce code existe déjà.',
-            'type_ref.required' => 'Le type de référentiel est obligatoire.',
-        ];
-    }
-
-    protected function failedValidation(Validator $validator)
-    {
-        throw new HttpResponseException(
-            response()->json([
-                'success' => false,
-                'message' => 'Les données fournies ne sont pas valides.',
-                'errors' => $validator->errors()
-            ], 422)
-        );
     }
 }
 

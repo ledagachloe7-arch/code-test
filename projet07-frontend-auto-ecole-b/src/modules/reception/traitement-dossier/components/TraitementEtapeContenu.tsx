@@ -85,6 +85,8 @@ export interface EtapeAccordionProps {
   syncEpreuvesStatusFromDossier?: boolean;
   dossierEpreuvesGeneralStatus?: EpreuveStatut | null;
   dossierEpreuvesStatusLoading?: boolean;
+  /** Contenu additionnel affiché dans l'espace "Informations de l'étape" (ex. détail facture). */
+  extraStepInfo?: React.ReactNode;
 }
 
 /** Contenu métier d’une étape de circuit (pièces, paiement, examen, transmission). */
@@ -132,6 +134,7 @@ export const CircuitEtapeStepContent: React.FC<EtapeAccordionProps> = ({
   syncEpreuvesStatusFromDossier = false,
   dossierEpreuvesGeneralStatus = null,
   dossierEpreuvesStatusLoading = false,
+  extraStepInfo,
 }) => {
   const previousEtape = getPreviousEtape(etape, circuit);
   const [piecesJustificativesMapLocal, setPiecesJustificativesMapLocal] = React.useState<Map<string, any>>(new Map());
@@ -839,6 +842,7 @@ export const CircuitEtapeStepContent: React.FC<EtapeAccordionProps> = ({
                 </Box>
               )}
             </Stack>
+            {extraStepInfo}
           </Box>
 
           {/* Pièces justificatives (affiché uniquement s'il y a des pièces) */}

@@ -362,7 +362,7 @@ class DossierWorkflowController extends Controller
 
     #[Endpoint(
         title: 'Exécuter la mise à jour d’identité (sous-circuit MISE_A_JOUR)',
-        description: 'Met à jour les champs d’identité modifiables avec pièce justificative obligatoire et traçabilité complète avant/après.'
+        description: 'Met à jour les champs d’identité modifiables avec commentaire obligatoire et traçabilité complète avant/après.'
     )]
     #[PathParameter('dossier', description: 'UUID du dossier', type: 'string', format: 'uuid')]
     public function miseAJour(Request $request, string $id): JsonResponse
@@ -374,8 +374,11 @@ class DossierWorkflowController extends Controller
             'lieu_naissance' => ['nullable', 'string', 'max:255'],
             'nationalite' => ['nullable', 'string', 'max:100'],
             'piece_justificative_document_id' => ['nullable', 'uuid', 'exists:documents,id'],
-            'commentaire' => ['nullable', 'string', 'max:1000'],
+            'commentaire' => ['required', 'string', 'min:1', 'max:1000'],
             'advance' => ['nullable', 'boolean'],
+        ], [
+            'commentaire.required' => 'Un motif / commentaire est obligatoire pour valider la mise à jour.',
+            'commentaire.min' => 'Un motif / commentaire est obligatoire pour valider la mise à jour.',
         ]);
 
         $dossier = Dossier::find($id);

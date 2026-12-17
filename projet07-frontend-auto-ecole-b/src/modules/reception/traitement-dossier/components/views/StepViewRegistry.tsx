@@ -129,45 +129,43 @@ export const StepViewRegistry: React.FC<StepViewRegistryProps> = ({
       .trim() === 'EN_ATTENTE_PAIEMENT';
   const showInvoiceSummary = viewKey === 'PAIEMENT' && isEnAttentePaiement && Boolean(facture);
 
-  return (
-    <Stack spacing={2}>
-      {showInvoiceSummary && facture && (
-        <Paper variant="outlined" sx={{ p: 2, bgcolor: 'background.paper', borderRadius: 2 }}>
-          <Typography variant="subtitle2" fontWeight={700} gutterBottom>
-            Détail de la facture à régler
-          </Typography>
-          <Stack spacing={0.5}>
-            <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
+  const invoiceSummaryNode =
+    showInvoiceSummary && facture ? (
+      <Paper variant="outlined" sx={{ p: 2, mt: 1.5, bgcolor: 'background.paper', borderRadius: 2 }}>
+        <Typography variant="subtitle2" fontWeight={700} gutterBottom>
+          Détail de la facture à régler
+        </Typography>
+        <Stack spacing={0.5}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
+            <Typography variant="body2" color="text.secondary">
+              Frais de base du dossier
+            </Typography>
+            <Typography variant="body2" fontWeight={600}>
+              {formatMoney(facture.base_montant)}
+            </Typography>
+          </Box>
+          {(facture.sous_circuits ?? []).map((sc) => (
+            <Box key={sc.id} sx={{ display: 'flex', justifyContent: 'space-between' }}>
               <Typography variant="body2" color="text.secondary">
-                Frais de base du dossier
+                Sous-circuit : {sc.libelle}
               </Typography>
               <Typography variant="body2" fontWeight={600}>
-                {formatMoney(facture.base_montant)}
+                + {formatMoney(sc.montant)}
               </Typography>
             </Box>
-            {(facture.sous_circuits ?? []).map((sc) => (
-              <Box key={sc.id} sx={{ display: 'flex', justifyContent: 'space-between' }}>
-                <Typography variant="body2" color="text.secondary">
-                  Sous-circuit : {sc.libelle}
-                </Typography>
-                <Typography variant="body2" fontWeight={600}>
-                  + {formatMoney(sc.montant)}
-                </Typography>
-              </Box>
-            ))}
-            <Divider sx={{ my: 0.5 }} />
-            <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
-              <Typography variant="subtitle2" fontWeight={700}>
-                Montant total de la facture
-              </Typography>
-              <Typography variant="subtitle2" fontWeight={700} color="primary">
-                {formatMoney(facture.total_montant)}
-              </Typography>
-            </Box>
-          </Stack>
-        </Paper>
-      )}
-      <TraitementEtapeContenu {...standardProps} />
-    </Stack>
-  );
+          ))}
+          <Divider sx={{ my: 0.5 }} />
+          <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
+            <Typography variant="subtitle2" fontWeight={700}>
+              Montant total de la facture
+            </Typography>
+            <Typography variant="subtitle2" fontWeight={700} color="primary">
+              {formatMoney(facture.total_montant)}
+            </Typography>
+          </Box>
+        </Stack>
+      </Paper>
+    ) : null;
+
+  return <TraitementEtapeContenu {...standardProps} extraStepInfo={invoiceSummaryNode} />;
 };

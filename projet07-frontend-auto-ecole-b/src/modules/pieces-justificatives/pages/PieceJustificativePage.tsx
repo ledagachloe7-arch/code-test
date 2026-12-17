@@ -39,6 +39,14 @@ import {
 import PieceJustificativeTable from '../tables/PieceJustificativeTable';
 import { referentielService } from '../../cnepc/services';
 import type { Referentiel } from '../../cnepc/types';
+import {
+  REFERENTIEL_TYPE_OPTIONS,
+  getReferentielTypeOptions,
+  normalizeMontantInput,
+  validateMontantInput,
+  formatReferentielMontant,
+  extractReferentielApiError,
+} from '../../cnepc/utils/referentielForm';
 
 interface TabPanelProps {
   children?: React.ReactNode;
@@ -95,6 +103,7 @@ const PieceJustificativePage: React.FC = () => {
     parent_id: '',
   });
   const [isCustomType, setIsCustomType] = useState(false);
+  const [referentielDialogError, setReferentielDialogError] = useState<string | null>(null);
   const [provinces, setProvinces] = useState<Referentiel[]>([]);
   const [loadingProvinces, setLoadingProvinces] = useState(false);
 
@@ -181,6 +190,7 @@ const PieceJustificativePage: React.FC = () => {
     setSelectedReferentiel(null);
     setIsCreatingReferentiel(true);
     setIsCustomType(false);
+    setReferentielDialogError(null);
     setReferentielFormData({
       libelle: '',
       code: '',
@@ -196,15 +206,17 @@ const PieceJustificativePage: React.FC = () => {
   const handleReferentielEdit = (referentiel: Referentiel) => {
     setSelectedReferentiel(referentiel);
     setIsCreatingReferentiel(false);
-    const refExt = referentiel as Referentiel & { montant?: string; parent_id?: string };
+    setIsCustomType(false);
+    setReferentielDialogError(null);
+    const refExt = referentiel as Referentiel & { montant?: string | number | null; parent_id?: string | null };
     setReferentielFormData({
       libelle: referentiel.libelle || '',
       code: referentiel.code || '',
       type_ref: referentiel.type_ref || '',
       description: referentiel.description || '',
       statut: referentiel.statut ?? true,
-      montant: refExt.montant ?? '',
-      parent_id: refExt.parent_id ?? '',
+      montant: refExt.montant != null ? String(refExt.montant) : '',
+      parent_id: refExt.parent_id ? String(refExt.parent_id) : '',
     });
     setReferentielDialogOpen(true);
   };
@@ -234,6 +246,7 @@ const PieceJustificativePage: React.FC = () => {
     setSelectedReferentiel(null);
     setIsCreatingReferentiel(false);
     setIsCustomType(false);
+    setReferentielDialogError(null);
     setReferentielFormData({
       libelle: '',
       code: '',
@@ -246,32 +259,54 @@ const PieceJustificativePage: React.FC = () => {
   };
 
   const handleReferentielSubmit = async () => {
-    try {
-      const submitData = {
-        libelle: referentielFormData.libelle,
-        code: referentielFormData.code,
-        type_ref: referentielFormData.type_ref,
-        description: referentielFormData.description,
-        statut: referentielFormData.statut,
-        ...(referentielFormData.montant !== '' && { montant: referentielFormData.montant }),
-        ...(referentielFormData.parent_id !== '' && { parent_id: referentielFormData.parent_id }),
-      };
+    setReferentielDialogError(null);
 
+    const normalizedMontant = normalizeMontantInput(referentielFormData.montant);
+    const montantError = validateMontantInput(normalizedMontant);
+    if (montantError) {
+      setReferentielDialogError(montantError);
+      return;
+    }
+
+    const baseData = {
+      libelle: referentielFormData.libelle.trim(),
+      code: referentielFormData.code.trim(),
+      type_ref: referentielFormData.type_ref.trim(),
+      description: referentielFormData.description,
+      statut: referentielFormData.statut,
+    };
+
+    if (!baseData.libelle || !baseData.code || !baseData.type_ref) {
+      setReferentielDialogError('Le libellé, le code et le type de référentiel sont obligatoires.');
+      return;
+    }
+
+    try {
       if (isCreatingReferentiel) {
         // Créer un nouveau référentiel
-        const response = await referentielService.createReferentiel(submitData);
+        const createData = {
+          ...baseData,
+          ...(normalizedMontant !== null && { montant: normalizedMontant }),
+          ...(referentielFormData.parent_id !== '' && { parent_id: referentielFormData.parent_id }),
+        };
+        const response = await referentielService.createReferentiel(createData);
         
         if (response.success) {
           loadReferentiels(selectedTypeRef);
           handleReferentielDialogClose();
         } else {
-          alert(response.message || 'Erreur lors de la création');
+          setReferentielDialogError(response.message || 'Erreur lors de la création');
         }
       } else {
         // Modifier un référentiel existant
         if (!selectedReferentiel) return;
 
-        const response = await referentielService.updateReferentiel(selectedReferentiel.id.toString(), submitData);
+        const updateData = {
+          ...baseData,
+          montant: normalizedMontant,
+          parent_id: referentielFormData.parent_id || null,
+        };
+        const response = await referentielService.updateReferentiel(selectedReferentiel.id.toString(), updateData);
 
         if (response.success) {
           const updated = response.data;
@@ -281,9 +316,9 @@ const PieceJustificativePage: React.FC = () => {
               String(r.id) === idStr
                 ? {
                     ...r,
-                    ...submitData,
+                    ...updateData,
                     ...(updated && { ...updated }),
-                    statut_libelle: (updated as Referentiel)?.statut_libelle ?? (submitData.statut ? 'Actif' : 'Inactif'),
+                    statut_libelle: (updated as Referentiel)?.statut_libelle ?? (updateData.statut ? 'Actif' : 'Inactif'),
                   }
                 : r
             )
@@ -291,12 +326,14 @@ const PieceJustificativePage: React.FC = () => {
           handleReferentielDialogClose();
           loadReferentiels(selectedTypeRef || undefined);
         } else {
-          alert(response.message || 'Erreur lors de la mise à jour');
+          setReferentielDialogError(response.message || 'Erreur lors de la mise à jour');
         }
       }
     } catch (err: any) {
       console.error(`Erreur lors de la ${isCreatingReferentiel ? 'création' : 'mise à jour'} du référentiel:`, err);
-      alert(err.response?.data?.message || err.message || `Erreur lors de la ${isCreatingReferentiel ? 'création' : 'mise à jour'}`);
+      setReferentielDialogError(
+        extractReferentielApiError(err, `Erreur lors de la ${isCreatingReferentiel ? 'création' : 'mise à jour'}`)
+      );
     }
   };
 
@@ -360,10 +397,11 @@ const PieceJustificativePage: React.FC = () => {
                     label="Type de référentiel"
                   >
                     <MenuItem value="">Tous les types</MenuItem>
-                    <MenuItem value="type_permis">Types de Permis</MenuItem>
-                    <MenuItem value="type_document">Types de Documents</MenuItem>
-                    <MenuItem value="session">Sessions</MenuItem>
-                    <MenuItem value="statut">Statuts</MenuItem>
+                    {REFERENTIEL_TYPE_OPTIONS.map((option) => (
+                      <MenuItem key={option.value} value={option.value}>
+                        {option.label}
+                      </MenuItem>
+                    ))}
                   </Select>
                 </FormControl>
                 <Button
@@ -406,6 +444,7 @@ const PieceJustificativePage: React.FC = () => {
                         <TableCell>Codes</TableCell>
                         <TableCell>Type</TableCell>
                         <TableCell>Description</TableCell>
+                        <TableCell>Montant</TableCell>
                         <TableCell>Statut</TableCell>
                         <TableCell align="right">Actions</TableCell>
                       </TableRow>
@@ -413,7 +452,7 @@ const PieceJustificativePage: React.FC = () => {
                     <TableBody>
                       {filteredReferentiels.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={6} align="center" sx={{ py: 4 }}>
+                          <TableCell colSpan={7} align="center" sx={{ py: 4 }}>
                             <Typography variant="body2" color="text.secondary">
                               Aucun référentiel trouvé
                             </Typography>
@@ -438,6 +477,11 @@ const PieceJustificativePage: React.FC = () => {
                             <TableCell>
                               <Typography variant="body2" color="text.secondary">
                                 {ref.description || '-'}
+                              </Typography>
+                            </TableCell>
+                            <TableCell>
+                              <Typography variant="body2" fontWeight={ref.montant != null ? 'medium' : 'regular'} color={ref.montant != null ? 'text.primary' : 'text.secondary'}>
+                                {formatReferentielMontant(ref.montant)}
                               </Typography>
                             </TableCell>
                             <TableCell>
@@ -490,6 +534,11 @@ const PieceJustificativePage: React.FC = () => {
           </DialogTitle>
           <DialogContent>
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 2 }}>
+              {referentielDialogError && (
+                <Alert severity="error" onClose={() => setReferentielDialogError(null)}>
+                  {referentielDialogError}
+                </Alert>
+              )}
               <TextField
                 label="Libellé"
                 value={referentielFormData.libelle}
@@ -515,10 +564,11 @@ const PieceJustificativePage: React.FC = () => {
                     label="Type de référentiel"
                     disabled={!isCreatingReferentiel}
                   >
-                    <MenuItem value="type_permis">Types de Permis</MenuItem>
-                    <MenuItem value="type_document">Types de Documents</MenuItem>
-                    <MenuItem value="session">Sessions</MenuItem>
-                    <MenuItem value="statut">Statuts</MenuItem>
+                    {getReferentielTypeOptions(referentielFormData.type_ref).map((option) => (
+                      <MenuItem key={option.value} value={option.value}>
+                        {option.label}
+                      </MenuItem>
+                    ))}
                   </Select>
                   {!isCreatingReferentiel && (
                     <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
@@ -573,11 +623,12 @@ const PieceJustificativePage: React.FC = () => {
               />
 
               <TextField
-                label="Montant"
+                label="Montant (FCFA)"
                 value={referentielFormData.montant}
                 onChange={(e) => setReferentielFormData({ ...referentielFormData, montant: e.target.value })}
                 fullWidth
-                placeholder="Montant (optionnel)"
+                placeholder="Ex: 15000 ou 15000.50 (optionnel)"
+                helperText="Montant positif avec au maximum 2 décimales (laisser vide pour effacer)"
                 type="text"
                 inputProps={{ inputMode: 'decimal' }}
               />

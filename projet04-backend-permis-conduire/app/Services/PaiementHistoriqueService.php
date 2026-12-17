@@ -60,6 +60,21 @@ class PaiementHistoriqueService
     }
 
     /**
+     * Résout le montant total dû pour un dossier via le calculateur de facture workflow
+     * (frais de base conditionnels + sous-circuits), avec repli sur le référentiel de base.
+     */
+    public function resolveMontantForDossier(Dossier $dossier): float
+    {
+        try {
+            $facture = app(WorkflowService::class)->calculerFacture($dossier);
+
+            return (float) ($facture['total_montant'] ?? 0);
+        } catch (\Throwable) {
+            return $dossier->resolveBaseMontant();
+        }
+    }
+
+    /**
      * Première écriture lors du passage d'un dossier en `EN_ATTENTE_PAIEMENT`.
      */
     public function initialiserPaiementEnAttente(Dossier $dossier, ?float $montant = null): ?Paiement
@@ -68,7 +83,7 @@ class PaiementHistoriqueService
             return null;
         }
 
-        $dossier->loadMissing(['candidat.personne', 'formation', 'referentiel']);
+        $dossier->loadMissing(['candidat.personne', 'referentiel', 'formation.typePermis']);
 
         $existing = Paiement::query()
             ->where('dossier_id', $dossier->id)
@@ -80,7 +95,7 @@ class PaiementHistoriqueService
             return $existing;
         }
 
-        $resolvedMontant = $montant ?? (float) ($dossier->formation?->montant ?? $dossier->referentiel?->montant ?? 0);
+        $resolvedMontant = $montant ?? $this->resolveMontantForDossier($dossier);
         $nom = (string) ($dossier->candidat?->personne?->nom ?? '');
         $prenom = (string) ($dossier->candidat?->personne?->prenom ?? '');
 
@@ -123,7 +138,7 @@ class PaiementHistoriqueService
             return null;
         }
 
-        $dossier->loadMissing(['candidat.personne', 'formation', 'referentiel']);
+        $dossier->loadMissing(['candidat.personne', 'referentiel', 'formation.typePermis']);
 
         $existing = Paiement::query()
             ->where('dossier_id', $dossier->id)
@@ -135,7 +150,7 @@ class PaiementHistoriqueService
         }
 
         $hasStatut = $this->hasPaiementColumn('statut');
-        $resolvedMontant = $montant ?? (float) ($dossier->formation?->montant ?? $dossier->referentiel?->montant ?? 0);
+        $resolvedMontant = $montant ?? $this->resolveMontantForDossier($dossier);
         $nom = (string) ($dossier->candidat?->personne?->nom ?? '');
         $prenom = (string) ($dossier->candidat?->personne?->prenom ?? '');
         $code = ! empty($dossier->code_paiement) ? $dossier->code_paiement : ('BYPASS-' . $dossier->id);

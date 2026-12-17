@@ -56,6 +56,23 @@ const addYearsIso = (baseDate: string, years: number): string => {
   return dt.toISOString().slice(0, 10);
 };
 
+const isCdCategory = (code: string): boolean => {
+  const upper = code.trim().toUpperCase();
+  return upper.startsWith('C') || upper.startsWith('D');
+};
+
+const getCategoryExpirationIso = (row: any): string | null => {
+  const raw = row?.jusqu_au ?? row?.date_expiration ?? row?.date_validite ?? null;
+  if (!raw || typeof raw !== 'string') return null;
+  const iso = raw.trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : null;
+};
+
+const isCategoryRowExpired = (row: any, refIso: string): boolean => {
+  const expIso = getCategoryExpirationIso(row);
+  return Boolean(expIso && expIso < refIso);
+};
+
 export const RenouvellementPermisStepView: React.FC<RenouvellementPermisStepViewProps> = ({
   dossierId,
   etape,
@@ -69,16 +86,21 @@ export const RenouvellementPermisStepView: React.FC<RenouvellementPermisStepView
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const age = useMemo(() => computeAgeYears(candidat?.date_naissance), [candidat?.date_naissance]);
 
-  const heldCategories: string[] = useMemo(() => {
+  const { heldCategories, nonExpiredOtherCategories } = useMemo(() => {
     const rawCats = dossierComplet?.data_categorie ?? dossierComplet?.data?.data_categorie ?? [];
-    const list: string[] = [];
-    if (Array.isArray(rawCats)) {
+    const eligible: string[] = [];
+    const nonExpired: string[] = [];
+    if (Array.isArray(rawCats) && rawCats.length > 0) {
       rawCats.forEach((row: any) => {
         const code = String(row?.classe ?? row?.categorie ?? row?.code ?? '').trim().toUpperCase();
-        if (code && !list.includes(code)) list.push(code);
+        if (!code) return;
+        if (isCdCategory(code) || isCategoryRowExpired(row, todayIso)) {
+          if (!eligible.includes(code)) eligible.push(code);
+        } else if (!nonExpired.includes(code)) {
+          nonExpired.push(code);
+        }
       });
-    }
-    if (list.length === 0) {
+    } else {
       const fallback = String(
         dossierComplet?.referentiel?.code ??
           dossierComplet?.formation?.type_permis?.code ??
@@ -87,10 +109,17 @@ export const RenouvellementPermisStepView: React.FC<RenouvellementPermisStepView
       )
         .trim()
         .toUpperCase();
-      if (fallback) list.push(fallback);
+      if (fallback) {
+        const fallbackExp = dossierComplet?.date_expiration ?? dossierComplet?.expiration_date ?? null;
+        if (isCdCategory(fallback) || isCategoryRowExpired({ date_expiration: fallbackExp }, todayIso)) {
+          eligible.push(fallback);
+        } else {
+          nonExpired.push(fallback);
+        }
+      }
     }
-    return list;
-  }, [dossierComplet]);
+    return { heldCategories: eligible, nonExpiredOtherCategories: nonExpired };
+  }, [dossierComplet, todayIso]);
 
   const [selectedCategories, setSelectedCategories] = useState<string[]>(heldCategories);
   const [commentaire, setCommentaire] = useState('');
@@ -102,9 +131,10 @@ export const RenouvellementPermisStepView: React.FC<RenouvellementPermisStepView
 
   const previewRows = useMemo(() => {
     if (age === null) return [];
+    const cdYears = age < 60 ? 5 : 1;
     return selectedCategories.map((cat) => {
-      const isCD = cat.startsWith('C') || cat.startsWith('D');
-      const years = isCD ? (age < 60 ? 5 : 1) : 10;
+      const isCD = isCdCategory(cat);
+      const years = isCD ? cdYears : 10;
       return {
         categorie: cat,
         isCD,
@@ -161,7 +191,7 @@ export const RenouvellementPermisStepView: React.FC<RenouvellementPermisStepView
                 {etape.libelle}
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                Sous-circuit RENOUVELLEMENT : vérification des catégories détenues et calcul automatique de validité selon l’âge (sans saisie manuelle).
+                Sous-circuit RENOUVELLEMENT : catégories C / D (date d’expiration commune) et catégories de 10 ans expirées uniquement (A, A1, B, E, F…).
               </Typography>
             </Box>
             {isEtapeCompleted && (
@@ -181,19 +211,19 @@ export const RenouvellementPermisStepView: React.FC<RenouvellementPermisStepView
               <>
                 Âge calculé à la date du renouvellement ({todayIso}) : <strong>{age} ans</strong> —{' '}
                 {age < 60
-                  ? 'Moins de 60 ans : +5 ans pour C / D, +10 ans pour les autres catégories.'
-                  : '60 ans ou plus : +1 an uniquement pour C / D, +10 ans pour les autres catégories.'}
+                  ? 'C / D : +5 ans (même date d’expiration) • Autres catégories expirées : +10 ans.'
+                  : 'C / D : +1 an (même date d’expiration) • Autres catégories expirées : +10 ans.'}
               </>
             )}
           </Alert>
 
           <Box>
             <Typography variant="subtitle2" fontWeight={700} gutterBottom>
-              Catégories détenues sur le permis
+              Catégories éligibles au renouvellement
             </Typography>
             {heldCategories.length === 0 ? (
               <Alert severity="warning">
-                Aucune catégorie de permis détenue trouvée sur ce dossier.
+                Aucune catégorie éligible au renouvellement (catégories C / D ou catégories de 10 ans expirées) sur ce dossier.
               </Alert>
             ) : (
               <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
@@ -217,6 +247,11 @@ export const RenouvellementPermisStepView: React.FC<RenouvellementPermisStepView
                   );
                 })}
               </Stack>
+            )}
+            {nonExpiredOtherCategories.length > 0 && (
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+                Non concernées car non expirées : {nonExpiredOtherCategories.join(', ')}
+              </Typography>
             )}
           </Box>
 
@@ -242,7 +277,7 @@ export const RenouvellementPermisStepView: React.FC<RenouvellementPermisStepView
                           ? age !== null && age < 60
                             ? 'C/D (< 60 ans)'
                             : 'C/D (≥ 60 ans)'
-                          : 'Autre catégorie'}
+                          : 'Catégorie 10 ans (expirée)'}
                       </TableCell>
                       <TableCell>+ {row.years} an(s)</TableCell>
                       <TableCell>

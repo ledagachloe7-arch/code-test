@@ -92,9 +92,13 @@ export interface Referentiel {
   libelle: string;
   code: string;
   type_ref: string;
-  description?: string;
+  description?: string | null;
   statut: boolean;
   statut_libelle: string;
+  montant?: string | number | null;
+  type_demande?: string | null;
+  type_permis?: string | null;
+  parent_id?: string | null;
   created_at: string;
   updated_at: string;
 }

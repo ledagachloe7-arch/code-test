@@ -8,17 +8,13 @@ import {
   Chip,
   CircularProgress,
   Divider,
-  FormControl,
   Grid,
-  InputLabel,
-  MenuItem,
   Paper,
-  Select,
   Stack,
   TextField,
   Typography,
 } from '@mui/material';
-import { CheckCircleIcon, DocumentArrowUpIcon } from '@heroicons/react/24/outline';
+import { CheckCircleIcon } from '@heroicons/react/24/outline';
 import toast from 'react-hot-toast';
 import {
   DossierWorkflowState,
@@ -30,7 +26,7 @@ interface MiseAJourIdentityStepViewProps {
   dossierId: string;
   etape: EtapeCircuit;
   dossierComplet: any;
-  documentsForCurrentDossier: any[];
+  documentsForCurrentDossier?: any[];
   workflowState: DossierWorkflowState | null;
   isEtapeCompleted: boolean;
   authorized: boolean;
@@ -50,7 +46,6 @@ export const MiseAJourIdentityStepView: React.FC<MiseAJourIdentityStepViewProps>
   dossierId,
   etape,
   dossierComplet,
-  documentsForCurrentDossier,
   workflowState,
   isEtapeCompleted,
   authorized,
@@ -65,11 +60,7 @@ export const MiseAJourIdentityStepView: React.FC<MiseAJourIdentityStepViewProps>
   const [dateNaissance, setDateNaissance] = useState(toDateInput(candidat?.date_naissance));
   const [lieuNaissance, setLieuNaissance] = useState(String(candidat?.lieu_naissance ?? ''));
   const [nationalite, setNationalite] = useState(String(candidat?.nationalite ?? ''));
-  const [selectedDocId, setSelectedDocId] = useState<string>(
-    String(documentsForCurrentDossier?.[0]?.id ?? '')
-  );
   const [commentaire, setCommentaire] = useState('');
-  const [uploadingPiece, setUploadingPiece] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -80,39 +71,14 @@ export const MiseAJourIdentityStepView: React.FC<MiseAJourIdentityStepViewProps>
     setNationalite(String(candidat?.nationalite ?? ''));
   }, [personne?.nom, personne?.prenom, candidat?.date_naissance, candidat?.lieu_naissance, candidat?.nationalite]);
 
-  useEffect(() => {
-    if (!selectedDocId && documentsForCurrentDossier.length > 0) {
-      setSelectedDocId(String(documentsForCurrentDossier[0].id));
-    }
-  }, [documentsForCurrentDossier, selectedDocId]);
-
   const audits: any[] = Array.isArray(workflowState?.workflow_context?.mise_a_jour_audits)
     ? workflowState!.workflow_context.mise_a_jour_audits
     : [];
 
-  const handleUploadPiece = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file || !dossierId) return;
-
-    setUploadingPiece(true);
-    try {
-      const uploaded = await circuitSuiviService.uploadDocument(dossierId, file);
-      if (uploaded?.id) {
-        setSelectedDocId(String(uploaded.id));
-      }
-      toast.success('Pièce justificative téléversée.');
-      onDocumentUploaded?.();
-    } catch (err: any) {
-      toast.error(err?.message || 'Erreur lors du téléversement de la pièce justificative.');
-    } finally {
-      setUploadingPiece(false);
-    }
-  };
-
   const handleSubmit = async () => {
-    if (!selectedDocId) {
-      toast.error('Une pièce justificative est obligatoire pour valider la mise à jour.');
+    const trimmedComment = commentaire.trim();
+    if (!trimmedComment) {
+      toast.error('Le commentaire / motif est obligatoire pour valider la mise à jour.');
       return;
     }
 
@@ -124,11 +90,11 @@ export const MiseAJourIdentityStepView: React.FC<MiseAJourIdentityStepViewProps>
         date_naissance: dateNaissance || undefined,
         lieu_naissance: lieuNaissance.trim(),
         nationalite: nationalite.trim(),
-        piece_justificative_document_id: selectedDocId,
-        commentaire: commentaire.trim() || undefined,
+        commentaire: trimmedComment,
         advance: true,
       });
       toast.success('Mise à jour d’identité enregistrée et tracée.');
+      setCommentaire('');
       await onWorkflowUpdated(resp?.workflow_state);
       onDocumentUploaded?.();
     } catch (err: any) {
@@ -152,7 +118,7 @@ export const MiseAJourIdentityStepView: React.FC<MiseAJourIdentityStepViewProps>
                 {etape.libelle}
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                Sous-circuit MISE À JOUR : seuls les champs d’identité autorisés sont modifiables. Une pièce justificative est obligatoire et chaque modification est tracée.
+                Sous-circuit MISE À JOUR : seuls les champs d’identité autorisés sont modifiables. Un commentaire est obligatoire et chaque modification est tracée.
               </Typography>
             </Box>
             {isEtapeCompleted && (
@@ -222,62 +188,20 @@ export const MiseAJourIdentityStepView: React.FC<MiseAJourIdentityStepViewProps>
 
           <Divider />
 
-          <Box>
-            <Typography variant="subtitle2" fontWeight={700} gutterBottom>
-              Pièce justificative obligatoire *
-            </Typography>
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems={{ sm: 'center' }}>
-              <FormControl fullWidth size="small">
-                <InputLabel id="maj-piece-label">Document justificatif du dossier</InputLabel>
-                <Select
-                  labelId="maj-piece-label"
-                  value={selectedDocId}
-                  label="Document justificatif du dossier"
-                  onChange={(e) => setSelectedDocId(String(e.target.value))}
-                  disabled={!authorized || submitting || isEtapeCompleted}
-                >
-                  {documentsForCurrentDossier.length === 0 ? (
-                    <MenuItem value="" disabled>
-                      Aucun document disponible — veuillez en téléverser un
-                    </MenuItem>
-                  ) : (
-                    documentsForCurrentDossier.map((doc: any) => (
-                      <MenuItem key={doc.id} value={doc.id}>
-                        {doc.nom_fichier || doc.nom || doc.id}
-                      </MenuItem>
-                    ))
-                  )}
-                </Select>
-              </FormControl>
-
-              <Button
-                variant="outlined"
-                component="label"
-                disabled={!authorized || uploadingPiece || submitting || isEtapeCompleted}
-                startIcon={
-                  uploadingPiece ? (
-                    <CircularProgress size={16} />
-                  ) : (
-                    <DocumentArrowUpIcon className="w-4 h-4" />
-                  )
-                }
-                sx={{ textTransform: 'none', flexShrink: 0 }}
-              >
-                {uploadingPiece ? 'Envoi...' : 'Joindre une pièce'}
-                <input type="file" hidden accept=".pdf,.png,.jpg,.jpeg" onChange={handleUploadPiece} />
-              </Button>
-            </Stack>
-          </Box>
-
           {!isEtapeCompleted && (
             <>
               <TextField
-                label="Motif / Commentaire de traçabilité (optionnel)"
+                label="Motif / Commentaire de traçabilité *"
+                required
                 fullWidth
+                multiline
+                minRows={2}
                 size="small"
+                placeholder="Saisissez le motif de la modification d'identité..."
                 value={commentaire}
                 onChange={(e) => setCommentaire(e.target.value)}
                 disabled={!authorized || submitting}
+                helperText={!commentaire.trim() ? 'Champ obligatoire' : undefined}
               />
 
               {!authorized && (
@@ -290,7 +214,7 @@ export const MiseAJourIdentityStepView: React.FC<MiseAJourIdentityStepViewProps>
                 <Button
                   variant="contained"
                   color="primary"
-                  disabled={!authorized || submitting || !selectedDocId}
+                  disabled={!authorized || submitting || !commentaire.trim()}
                   onClick={handleSubmit}
                   startIcon={submitting ? <CircularProgress size={16} color="inherit" /> : undefined}
                   sx={{ textTransform: 'none' }}
@@ -310,7 +234,9 @@ export const MiseAJourIdentityStepView: React.FC<MiseAJourIdentityStepViewProps>
                 {audits.map((audit, idx) => (
                   <Box key={idx} sx={{ fontSize: '0.82rem' }}>
                     <Typography variant="caption" fontWeight={600} display="block">
-                      {audit.auteur} — {audit.date_heure ? new Date(audit.date_heure).toLocaleString('fr-FR') : ''} · Pièce : {audit.piece_nom}
+                      {audit.auteur} — {audit.date_heure ? new Date(audit.date_heure).toLocaleString('fr-FR') : ''}
+                      {audit.commentaire ? ` · Motif : ${audit.commentaire}` : ''}
+                      {audit.piece_nom ? ` · Pièce : ${audit.piece_nom}` : ''}
                     </Typography>
                     {audit.changes &&
                       Object.entries(audit.changes).map(([champ, diff]: [string, any]) => (
